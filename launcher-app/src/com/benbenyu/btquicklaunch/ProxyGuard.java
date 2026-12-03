@@ -103,7 +103,7 @@ final class ProxyGuard {
     s.baseNetwork = baseNetwork(c);
     s.tunnel = tunnelUp(c);
     s.localPort = localPortOpen();
-    s.clashProcess = s.tunnel && s.localPort || clashProcess();
+    s.clashProcess = s.tunnel && s.localPort || clashProcess() || nativeProxyProcess();
     if (log) AppLog.write("PROXY_CHECK " + s.summary(), null);
     return s;
   }
@@ -145,10 +145,23 @@ final class ProxyGuard {
     return false;
   }
 
+  /** Clash Meta Android app process (VpnService mode). */
   static boolean clashProcess() {
+    return pidof(CLASH + ":background") || pidof(CLASH);
+  }
+
+  /**
+   * Native proxy core (soft-router / transparent-proxy mode): a root-managed mihomo or clash
+   * binary that redirects traffic via iptables, without a VPN network or tun interface.
+   */
+  static boolean nativeProxyProcess() {
+    return pidof("mihomo") || pidof("clash");
+  }
+
+  static boolean pidof(String name) {
     java.lang.Process proc = null;
     try {
-      proc = new ProcessBuilder("su", "-c", "pidof " + CLASH + ":background").start();
+      proc = new ProcessBuilder("su", "-c", "pidof " + name).start();
       if (!proc.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)) return false;
       return proc.exitValue() == 0;
     } catch (Exception e) {
@@ -182,8 +195,16 @@ final class ProxyGuard {
     }
   }
 
-  /** Asks Clash Meta to start its service; falls back to opening the app. */
+  /**
+   * Starts the proxy: if a native mihomo/clash core is already running (soft-router mode), the
+   * Clash Meta app is NOT started (its ports and VPN would conflict with the native core).
+   * Otherwise asks Clash Meta to start its service; falls back to opening the app.
+   */
   static boolean start(Context c) {
+    if (nativeProxyProcess()) {
+      AppLog.write("PROXY_SKIP_NATIVE core_alive=true", null);
+      return true;
+    }
     AppLog.write("PROXY_START", null);
     try {
       c.startActivity(

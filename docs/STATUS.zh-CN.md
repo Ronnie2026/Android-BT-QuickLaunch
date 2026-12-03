@@ -2,7 +2,16 @@
 
 [English (default)](STATUS.md)
 
-版本 1.8.6，包名 `com.benbenyu.btquicklaunch`。目标设备：一加 7T（Android 11、Magisk）。
+版本 1.8.7，包名 `com.benbenyu.btquicklaunch`。目标设备：一加 7T（Android 11、Magisk）。
+
+## v1.8.7 更新说明
+
+- **软路由（原生 mihomo）兼容**：目标设备现以原生 mihomo/clash 内核作为透明代理网关运行（iptables 重定向，无 VPN 网络或 tun 接口），并叠加 AdGuard Home；Clash Meta 应用已安装但未运行。此前 `ProxyGuard` 只认 VPN 传输或应用进程，导致 `VPN隧道=否 Clash进程=否`、状态栏就绪徽标消失、受保护应用启动被拦截，并反复尝试拉起 Clash Meta 应用（存在与原生监听 7890/7891 端口冲突的风险）。进程检查现同时接受原生 `mihomo`/`clash` 进程，就绪徽标与受保护应用启动恢复。
+- `ProxyGuard.start()` 在原生内核存活时不再拉起 Clash Meta 应用（记录 `PROXY_SKIP_NATIVE`），避免与原生监听端口冲突。
+- 守卫／拦截提示文案改为引用“Clash Meta / mihomo 控制面板”，不再只提应用。
+- `NetIndicators` 网速槽位宽度改为按实际网速文字自适应（20–54dp，按 6dp 步进量化，每秒刷新），替代固定 54dp 槽位；竖屏下网速较短（如 `↑0B/s`）时不再在蓝牙／设置图标前留出大段空白。
+- 移除状态栏蓝牙音频（`A2DP`/`SCO`）耳机图标及 **通用设置 -> 状态展示** 中的 **显示蓝牙音频连接** 开关（信息价值不大），并一并移除 `AudioDeviceCallback` 注册与轮询；`ConfigBackup` 仍接受 `show_bt_audio` 键，旧备份文件可正常导入，该键不再生效。
+- 验证：通过真机 `app_process` QA 检查（ProxyGuardChecks、SmsBarkChecks、ReminderChecks、VoiceTargetChecks、SystemToneUriChecks、ReminderEventChecks、ProcessStateChecks、WifiBeaconChecks、NetIndicatorsChecks、PowerIndicatorChecks；`HidStateChecks` 因既有低电量播报问题被杀，与本次无关）；adb 真机验证原生内核下 `PROXY_CHECK` 报告 基础网络=是 本地端口=是 Clash进程=是（隧道=否 为透明代理的预期值），`proxyRunning()` 为真，出口探测返回 `JP` 且徽标绿色“日本”，启动时不再尝试拉起 Clash Meta 应用。实体按键的守卫启动（按键注入会被 ButtonService 过滤）未在自动化中重跑。
 
 ## v1.8.6 更新说明
 - **双通道短信转发（Bark + Webhook）**：新增 `SmsBarkForwarder` 与高优先级 `SmsForwardReceiver`（支持长短信多 PDU 拼接、`ContentObserver` 监听及 60 秒收件箱兜底扫描），采用严格单调递增的数据库主键 `_id > lastInboxId` 游标与 10 分钟去重窗口，彻底避免重复推送。在 **通用设置 -> 短信转发** 中支持独立配置 Bark（iOS 推送）与 Webhook 通道，分别提供 **开启 / 关闭 / 测试** 按钮及来源标记（默认 `来自安卓助理的通知`），内置通道级持久化重试队列（`sms_bark_queue.json`）、`PARTIAL_WAKE_LOCK`、指数退避与网络恢复自动补发，并在 `HomeApplication`、`ButtonService` 与 `phone-config/92-btquicklaunch.sh` 中补齐短信权限、电池白名单与后台保活。

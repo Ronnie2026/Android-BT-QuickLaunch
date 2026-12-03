@@ -130,7 +130,7 @@ public class MainActivity extends Activity {
           }
         }
       };
-  StatusGlyph bluetoothIcon, vpnIcon, accessibilityIcon, btAudioIcon;
+  StatusGlyph bluetoothIcon, vpnIcon, accessibilityIcon;
   TextView vpnRegionBadge;
   AlertDialog proxyInterceptDialog;
   volatile boolean lastVpnReady = false;
@@ -139,18 +139,6 @@ public class MainActivity extends Activity {
   long lastVpnRegionCheckAt = 0L;
   final java.util.concurrent.atomic.AtomicBoolean vpnRegionChecking =
       new java.util.concurrent.atomic.AtomicBoolean(false);
-  android.media.AudioManager audioManager;
-  boolean audioCallbackRegistered;
-  final android.media.AudioDeviceCallback audioDeviceCallback =
-      new android.media.AudioDeviceCallback() {
-        public void onAudioDevicesAdded(android.media.AudioDeviceInfo[] addedDevices) {
-          updateBluetoothAudio();
-        }
-
-        public void onAudioDevicesRemoved(android.media.AudioDeviceInfo[] removedDevices) {
-          updateBluetoothAudio();
-        }
-      };
 
   void updateVpnRegionBadge(boolean ready, boolean forceRefresh) {
     if (vpnRegionBadge == null) return;
@@ -229,31 +217,6 @@ public class MainActivity extends Activity {
     accessibilityIcon.invalidate();
     accessibilityIcon.setContentDescription(bound ? "按键无障碍服务已绑定" : "按键无障碍服务未绑定，点击设置");
   }
-
-  void updateBluetoothAudio() {
-    if (btAudioIcon == null) return;
-    boolean connected = false;
-    try {
-      if (audioManager == null) {
-        audioManager = (android.media.AudioManager) getSystemService(AUDIO_SERVICE);
-      }
-      if (audioManager != null) {
-        for (android.media.AudioDeviceInfo info :
-            audioManager.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS)) {
-          int type = info.getType();
-          if (type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
-              || type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
-            connected = true;
-            break;
-          }
-        }
-      }
-    } catch (Exception ignored) {
-    }
-    btAudioIcon.connected = connected;
-    btAudioIcon.invalidate();
-    btAudioIcon.setContentDescription(connected ? "蓝牙音频已连接" : "蓝牙音频未连接");
-  }
   android.hardware.input.InputManager inputManager;
   final android.hardware.input.InputManager.InputDeviceListener deviceListener =
       new android.hardware.input.InputManager.InputDeviceListener() {
@@ -317,14 +280,8 @@ public class MainActivity extends Activity {
     }
     inputManager = (android.hardware.input.InputManager) getSystemService(INPUT_SERVICE);
     inputManager.registerInputDeviceListener(deviceListener, new Handler());
-    if (audioManager == null) audioManager = (android.media.AudioManager) getSystemService(AUDIO_SERVICE);
-    if (audioManager != null && !audioCallbackRegistered) {
-      audioManager.registerAudioDeviceCallback(audioDeviceCallback, uiHandler);
-      audioCallbackRegistered = true;
-    }
     HidConnectionManager.onStateChanged = () -> runOnUiThread(this::updateBluetooth);
     updateBluetooth();
-    updateBluetoothAudio();
     updateAccessibilityBadge();
     getWindow().getDecorView().setSystemUiVisibility(5894);
     updateKeepScreenOn();
@@ -349,10 +306,6 @@ public class MainActivity extends Activity {
       batteryRegistered = false;
     }
     if (inputManager != null) inputManager.unregisterInputDeviceListener(deviceListener);
-    if (audioManager != null && audioCallbackRegistered) {
-      audioManager.unregisterAudioDeviceCallback(audioDeviceCallback);
-      audioCallbackRegistered = false;
-    }
     HidConnectionManager.onStateChanged = null;
     super.onPause();
   }
@@ -909,13 +862,6 @@ public class MainActivity extends Activity {
     resourceBar.addView(powerIndicator, powerParams);
     if (desktopVisible && (showPower || showTemp)) powerIndicator.start();
 
-    btAudioIcon = new StatusGlyph(this, 6);
-    btAudioIcon.paper = paper;
-    btAudioIcon.setVisibility(p.getBoolean("show_bt_audio", true) ? View.VISIBLE : View.GONE);
-    LinearLayout.LayoutParams audioParams = new LinearLayout.LayoutParams(dp(32), dp(36));
-    audioParams.leftMargin = dp(2);
-    statusBar.addView(btAudioIcon, audioParams);
-
     bluetoothIcon = new StatusGlyph(this, 1);
     bluetoothIcon.paper = paper;
     bluetoothIcon.showBattery = p.getBoolean("show_hid_battery", true);
@@ -934,7 +880,6 @@ public class MainActivity extends Activity {
     Intent battery = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
     if (battery != null) batteryReceiver.onReceive(this, battery);
     updateBluetooth();
-    updateBluetoothAudio();
     updateAccessibilityBadge();
     View idleShade=new View(this);idleShade.setBackgroundColor(Color.BLACK);idleShade.setAlpha(0f);idleShade.setClickable(false);root.addView(idleShade,new FrameLayout.LayoutParams(-1,-1));if(idlePower==null)idlePower=new IdlePower(this);idlePower.attach(idleShade);
     gear.setOnClickListener(v -> showGearMenu());
@@ -1471,7 +1416,6 @@ public class MainActivity extends Activity {
       {"show_net_speed", "显示上行下行速度"},
       {"show_vpn_status", "显示 VPN 代理状态"},
       {"show_accessibility_status", "显示按键服务状态"},
-      {"show_bt_audio", "显示蓝牙音频连接"},
       {"show_bluetooth", "显示蓝牙"},
       {"show_hid_battery", "显示 HID 蓝牙与电量"},
       {"show_power", "显示功耗"},
@@ -2206,7 +2150,7 @@ public class MainActivity extends Activity {
                     retryGuarded(i, generation, pkg, true, attempt + 1, 1500);
                     return;
                   }
-                  failGuarded(pkg, gpt, "未检测到 Clash Meta VPN 运行，请手动检查");
+                  failGuarded(pkg, gpt, "未检测到 Clash Meta / mihomo 代理运行，请手动检查");
                 });
           });
     } catch (java.util.concurrent.RejectedExecutionException e) {
@@ -2282,7 +2226,7 @@ public class MainActivity extends Activity {
                               + (exit.ip.isEmpty() ? "" : "（" + exit.ip + "）")
                               + "，不在允许的安全节点范围（"
                               + allowed
-                              + "）内！\n\n为防止账号风控封号，已阻止打开该应用。请前往 Clash Meta 切换节点。")
+                              + "）内！\n\n为防止账号风控封号，已阻止打开该应用。请前往 Clash Meta / mihomo 控制面板切换节点。")
                           : ("Clash 虽然已启动，但当前外网探测不通（"
                               + exit.error
                               + "）。\n\n已阻止打开该应用，请检查网络或前往 Clash Meta 切换可用节点。");

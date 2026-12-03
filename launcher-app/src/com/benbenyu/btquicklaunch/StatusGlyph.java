@@ -136,16 +136,6 @@ public class StatusGlyph extends View {
       canvas.drawLine(18f, 16.5f, 18f, 21f, p);
       canvas.drawLine(18f, 21f, 14.5f, 25.5f, p);
       canvas.drawLine(18f, 21f, 21.5f, 25.5f, p);
-    } else if (type == 6) {
-      int audioColor =
-          paper
-              ? (connected ? 0xff252525 : 0xff9a9a9a)
-              : (connected ? 0xff63dba1 : 0xff6d7684);
-      p.setColor(audioColor);
-      canvas.drawArc(9f, 9f, 27f, 27f, 180f, 180f, false, p);
-      p.setStyle(Paint.Style.FILL);
-      canvas.drawRoundRect(7.5f, 18f, 12f, 26f, 2f, 2f, p);
-      canvas.drawRoundRect(24f, 18f, 28.5f, 26f, 2f, 2f, p);
     } else {
       canvas.drawCircle(18f, 18f, 6.8f, p);
       canvas.drawCircle(18f, 18f, 2.6f, p);

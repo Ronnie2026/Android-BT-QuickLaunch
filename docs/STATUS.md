@@ -2,7 +2,15 @@
 
 [简体中文](STATUS.zh-CN.md)
 
-Version 1.8.6, package `com.benbenyu.btquicklaunch`. Target device: OnePlus 7T (Android 11, Magisk).
+Version 1.8.7, package `com.benbenyu.btquicklaunch`. Target device: OnePlus 7T (Android 11, Magisk).
+
+## v1.8.7 update
+- **Soft-router (native mihomo) compatibility**: The target device now runs a native root-managed mihomo/clash core as a transparent proxy (iptables redirection, no VPN network or tun interface) alongside AdGuard Home; the Clash Meta app is installed but not running. `ProxyGuard` previously required a VPN transport or the app process, so it reported `VPN隧道=否 Clash进程=否`, hid the ready badge, blocked guarded launches, and kept trying to start the Clash Meta app (risking port conflicts with the native listener on 7890/7891). The process check now also accepts a native `mihomo`/`clash` binary, restoring the ready badge and guarded launches.
+- `ProxyGuard.start()` no longer launches the Clash Meta app while a native core is alive (`PROXY_SKIP_NATIVE`), avoiding port conflicts on 7890/7891.
+- Guard/intercept messages now reference "Clash Meta / mihomo 控制面板" instead of only the app.
+- `NetIndicators` now fits the speed slot width to the actual speed text (clamped 20-54dp, quantized to 6dp steps, refreshed every second) instead of a fixed 54dp slot, removing the large trailing gap before the Bluetooth/gear icons in portrait when the speed text is short (e.g. `↑0B/s`).
+- Removed the Bluetooth audio (`A2DP`/`SCO`) headphone badge from the status bar and its **显示蓝牙音频连接** toggle in General Settings -> 状态展示 (low informational value); `AudioDeviceCallback` registration and polling were removed with it. `show_bt_audio` stays accepted in `ConfigBackup` so older backup files still import, with the key now inert.
+- Verification: passed all on-device `app_process` QA checks (ProxyGuardChecks, SmsBarkChecks, ReminderChecks, VoiceTargetChecks, SystemToneUriChecks, ReminderEventChecks, ProcessStateChecks, WifiBeaconChecks, NetIndicatorsChecks, PowerIndicatorChecks; `HidStateChecks` was killed by the pre-existing low-battery-announce issue, unrelated) and verified on the device (adb): `PROXY_CHECK` under the native core reports 基础网络=是 本地端口=是 Clash进程=是 (隧道=否 is expected for transparent proxy) so `proxyRunning()` is true, the exit probe returns `JP` with a green 日本 badge, and startup no longer tries to start the Clash Meta app. A physical-key guarded launch (injected key events are filtered by ButtonService) was not re-run in automation.
 
 ## v1.8.6 update
 - **Dual-channel SMS forwarding (Bark + Webhook)**: Added `SmsBarkForwarder` and high-priority `SmsForwardReceiver` (multipart PDU assembly, `ContentObserver`, and 60 s inbox reconciliation) using a strictly monotonic `_id > lastInboxId` cursor and 10-minute deduplication window to prevent duplicate sends. Added a **短信转发** section in General Settings with independent Bark (iOS push) and Webhook configuration, per-channel **开启 / 关闭 / 测试** controls, custom source tag (`来自安卓助理的通知` by default), persistent per-channel retry queue (`sms_bark_queue.json`), `PARTIAL_WAKE_LOCK`, exponential backoff, network-restore flush, and background keep-alive wiring in `HomeApplication`, `ButtonService`, and `phone-config/92-btquicklaunch.sh`.

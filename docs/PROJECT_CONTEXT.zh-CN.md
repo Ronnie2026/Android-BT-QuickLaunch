@@ -16,7 +16,7 @@ Android-BT-QuickLaunch 将安卓旧手机改造成专用车载语音终端。通
 
 1. `ButtonService` 是安卓无障碍服务，过滤指定外接键盘的数字键 1/2/3；双击启动对应的前三个应用位，三键同时按下请求清理后台。
 2. 服务唤醒手机并向 `MainActivity` 传递 `button_action`。应用位按保存的配置执行：目标包名、可选前置应用、等待时间和自动语音开关。
-3. 对启用网络保护的应用，`ProxyGuard` 先检查本地网络、VPN 和 Clash 状态（必要时启动 Clash 后复检）；开启“启动前校验出口节点”（`proxy_require_jp`）时，还会优先经本地 Clash 代理端口探测外网出口国家（`chatgpt.com/cdn-cgi/trace`、`cloudflare.com/cdn-cgi/trace` 或 `ipinfo.io/country`，兼容分应用 VPN 模式），不在安全节点范围内或不通时拦截启动。这些检查仍不能证明账号额度充足。
+3. 对启用网络保护的应用，`ProxyGuard` 先检查本地网络、VPN 和 Clash 状态（必要时启动 Clash 后复检）；开启“启动前校验出口节点”（`proxy_require_jp`）时，还会优先经本地 Clash 代理端口探测外网出口国家（`chatgpt.com/cdn-cgi/trace`、`cloudflare.com/cdn-cgi/trace` 或 `ipinfo.io/country`，兼容分应用 VPN 模式），不在安全节点范围内或不通时拦截启动。进程检查同时识别原生 mihomo/clash 内核（软路由／透明代理模式：经 iptables 重定向、无 VPN 网络或 tun 接口），且原生内核存活时 `ProxyGuard.start()` 不会再拉起 Clash Meta 应用，以避免端口与 VPN 冲突。这些检查仍不能证明账号额度充足。
 4. 支持自动语音的应用启用相应开关后，桌面启动应用并发起有时限的无障碍搜索。GPT 启动还使用限定目标包名的 `https://chatgpt.com/voice` Intent。
 5. 语音匹配限定在目标应用包名内。Gemini 启动包名为 `com.google.android.apps.bard`，但显示界面可能属于 `com.google.android.googlequicksearchbox`。
 

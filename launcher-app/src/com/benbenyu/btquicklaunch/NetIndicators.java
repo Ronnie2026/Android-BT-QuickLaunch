@@ -15,6 +15,10 @@ import java.util.Locale;
 public class NetIndicators extends View {
   static final long SPEED_INTERVAL_MS = 1000L;
   static final int SPEED_SLOT_DP = 54;
+  static final int SPEED_SLOT_MIN_DP = 20;
+  /** Current speed slot width (dp), fitted to the actual speed text in 6dp steps to avoid jitter. */
+  int speedSlotDp = SPEED_SLOT_DP;
+  final Paint speedMeasure = new Paint(Paint.ANTI_ALIAS_FLAG);
   final ConnectivityManager cm;
   final TelephonyManager tm;
   final SubscriptionManager sm;
@@ -38,6 +42,9 @@ public class NetIndicators extends View {
         public void run() {
           if (!started) return;
           sampleTrafficSpeed();
+          fitSpeedSlot();
+          applyLayoutWidth();
+          invalidate();
           handler.postDelayed(this, SPEED_INTERVAL_MS);
         }
       };
@@ -344,15 +351,8 @@ public class NetIndicators extends View {
     boolean drawSpeed = showSpeed && (wifi || mobile);
     int count = (drawWifi ? 1 : 0) + (drawMobile ? 1 : 0);
     setVisibility(count == 0 && !drawSpeed ? GONE : VISIBLE);
-    if (getLayoutParams() != null) {
-      int widthDp = count * 36 + (drawSpeed ? SPEED_SLOT_DP : 0);
-      int widthPx = (int) (widthDp * getResources().getDisplayMetrics().density);
-      if (widthPx != lastLayoutWidth || getLayoutParams().width != widthPx) {
-        lastLayoutWidth = widthPx;
-        getLayoutParams().width = widthPx;
-        requestLayout();
-      }
-    }
+    if (drawSpeed) fitSpeedSlot();
+    applyLayoutWidth(count, drawSpeed);
     String mobileDesc = "";
     if (drawMobile) {
       mobileDesc =
@@ -532,5 +532,41 @@ public class NetIndicators extends View {
       c.restore();
     }
     c.restore();
+  }
+
+  /**
+   * Fits the speed slot width to the current speed text (clamped to [SPEED_SLOT_MIN_DP,
+   * SPEED_SLOT_DP], quantized to 6dp steps) so short speeds do not leave a large trailing gap
+   * before the next status icon.
+   */
+  void fitSpeedSlot() {
+    speedMeasure.setTextSize(8.5f);
+    float upW = speedMeasure.measureText("↑" + formatSpeed(txBytesPerSec));
+    float downW = speedMeasure.measureText("↓" + formatSpeed(rxBytesPerSec));
+    float textDp = Math.max(upW, downW) + 4f;
+    speedSlotDp =
+        Math.max(SPEED_SLOT_MIN_DP, Math.min(SPEED_SLOT_DP, ((int) Math.ceil(textDp / 6f)) * 6));
+  }
+
+  /** Applies the slot width from the current wifi/mobile/speed visibility state. */
+  void applyLayoutWidth() {
+    SharedPreferences prefs = getContext().getSharedPreferences("home", 0);
+    boolean showWifi = prefs.getBoolean("show_wifi", true);
+    boolean showMobile = prefs.getBoolean("show_mobile_signal", true);
+    boolean showSpeed = prefs.getBoolean("show_net_speed", true);
+    int count = ((wifi && showWifi) ? 1 : 0) + ((mobile && showMobile) ? 1 : 0);
+    boolean drawSpeed = showSpeed && (wifi || mobile);
+    applyLayoutWidth(count, drawSpeed);
+  }
+
+  void applyLayoutWidth(int count, boolean drawSpeed) {
+    if (getLayoutParams() == null) return;
+    int widthDp = count * 36 + (drawSpeed ? speedSlotDp : 0);
+    int widthPx = (int) (widthDp * getResources().getDisplayMetrics().density);
+    if (widthPx != lastLayoutWidth || getLayoutParams().width != widthPx) {
+      lastLayoutWidth = widthPx;
+      getLayoutParams().width = widthPx;
+      requestLayout();
+    }
   }
 }
