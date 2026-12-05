@@ -2,7 +2,12 @@
 
 [English (default)](STATUS.md)
 
-版本 1.8.7，包名 `com.benbenyu.btquicklaunch`。目标设备：一加 7T（Android 11、Magisk）。
+版本 1.8.8，包名 `com.benbenyu.btquicklaunch`。目标设备：一加 7T（Android 11、Magisk）。
+
+## v1.8.8 更新说明
+- 适配新版 ChatGPT 首页（基于 `com.openai.chatgpt` `1.2026.321` 实机无障碍树分析）：移除旧版 `https://chatgpt.com/voice` 深层链接与 `开始语音对话` 触发规则；改为启动 ChatGPT 后，在未选中时自动点击底部中间 `dot` 标签，待右上角 `通话`（`Call`）按钮位置稳定 350 ms 后点击进入通话，并在接通后自动开启免提（支持 ChatGPT 应用内 DOT 通话界面的 `更改音频输出` / `扬声器` / `免提`，以及系统通话界面离开 `正在呼叫…` 后的 `免提`）。
+- 改进 `ProxyGuard` 节点区域校验：优先通过 `su -M` 直接读取 Clash Meta 本地的 `service.xml` 与 `profiles` 数据库（附 3 秒内存缓存），并将 Clash 拉起复检间隔缩短至 600 ms、优化 `ButtonService` 稳定等待调度；同时在 `ProxyGuard.ensureBatteryWhitelist()` 与 `phone-config/92-btquicklaunch.sh` 中将 `com.github.metacubex.clash.meta` 加入电池优化白名单。
+- 已构建并签名 `dist\BT-QuickLaunch-v1.8.8.apk` 安装至一加 7T，实机冷/热启动端到端复测通过（本地代理+节点校验约 248 ms，热启动点击 `通话` 约 1.52 s、冷启动约 4.17 s，接通后 `VOICE_SPEAKER_CLICKED` → `VOICE_SPEAKER_ON`）。
 
 ## v1.8.7 更新说明
 

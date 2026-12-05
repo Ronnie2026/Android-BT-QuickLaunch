@@ -2,7 +2,12 @@
 
 [简体中文](STATUS.zh-CN.md)
 
-Version 1.8.7, package `com.benbenyu.btquicklaunch`. Target device: OnePlus 7T (Android 11, Magisk).
+Version 1.8.8, package `com.benbenyu.btquicklaunch`. Target device: OnePlus 7T (Android 11, Magisk).
+
+## v1.8.8 update
+- Updated ChatGPT automatic voice entry for the redesigned ChatGPT home screen (verified against `com.openai.chatgpt` `1.2026.321` UI hierarchy): removed the legacy `https://chatgpt.com/voice` deep link and `开始语音对话` trigger, and updated `ButtonService` to tap the middle `dot` tab when unselected, wait for the top-right `通话` (`Call`) button bounds to stabilize, tap it, and then enable speakerphone once the call is active (`更改音频输出` / `扬声器` / `免提` inside ChatGPT's DOT call screen, or `免提` in `com.oneplus.dialer` after leaving `正在呼叫…`).
+- Updated `ProxyGuard` to read Clash Meta's active node region locally via `su -M` (`service.xml` + `profiles` DB with 3 s in-memory cache), tightened auto-start polling to 600 ms and voice stability retry scheduling, and added `com.github.metacubex.clash.meta` to the battery optimization whitelist (`ProxyGuard.ensureBatteryWhitelist()` + `phone-config/92-btquicklaunch.sh`).
+- Built and signed `dist\BT-QuickLaunch-v1.8.8.apk`, installed on the target OnePlus 7T, and verified end-to-end cold/warm launches (`PROXY_CHECK` + `PROXY_NODE_LOCAL` in ~248 ms, `VOICE_REQUEST` -> `VOICE_CLICKED` in ~1.52 s warm / ~4.17 s cold, and `VOICE_SPEAKER_CLICKED` -> `VOICE_SPEAKER_ON`).
 
 ## v1.8.7 update
 - **Soft-router (native mihomo) compatibility**: The target device now runs a native root-managed mihomo/clash core as a transparent proxy (iptables redirection, no VPN network or tun interface) alongside AdGuard Home; the Clash Meta app is installed but not running. `ProxyGuard` previously required a VPN transport or the app process, so it reported `VPN隧道=否 Clash进程=否`, hid the ready badge, blocked guarded launches, and kept trying to start the Clash Meta app (risking port conflicts with the native listener on 7890/7891). The process check now also accepts a native `mihomo`/`clash` binary, restoring the ready badge and guarded launches.

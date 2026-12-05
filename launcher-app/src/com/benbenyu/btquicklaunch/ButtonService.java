@@ -15,6 +15,11 @@ public class ButtonService extends AccessibilityService {
   final android.graphics.Rect voiceButtonBounds = new android.graphics.Rect();
   long voiceButtonStableSince, voiceButtonLastClick;
   int voiceClickAttempts;
+  long gptDotLastClick;
+  int gptDotAttempts;
+  boolean gptSpeakerPending;
+  long gptSpeakerLastClick;
+  int gptSpeakerAttempts;
   android.os.Handler handler = new android.os.Handler();
 
   public static void cancelVoice() {
@@ -144,12 +149,22 @@ public class ButtonService extends AccessibilityService {
   int visited;
   long lastImeDismiss;
 
+  boolean isGptTarget() {
+    return "com.openai.chatgpt".equals(voicePkg);
+  }
+
   boolean isGeminiTarget() {
     return "com.google.android.apps.bard".equals(voicePkg);
   }
 
   boolean isDoubaoTarget() {
     return "com.larus.nova".equals(voicePkg);
+  }
+
+  boolean isDialerApp(CharSequence pkg) {
+    if (pkg == null) return false;
+    String p = pkg.toString();
+    return p.equals("com.oneplus.dialer") || p.equals("com.android.incallui");
   }
 
   boolean matchesVoiceApp(CharSequence pkg) {
@@ -192,6 +207,38 @@ public class ButtonService extends AccessibilityService {
     }
     android.view.accessibility.AccessibilityNodeInfo root = getRootInActiveWindow();
     try {
+      if (root != null && isGptTarget() && isDialerApp(root.getPackageName())) {
+        if (gptSpeakerPending) {
+          android.media.AudioManager am =
+              (android.media.AudioManager) getSystemService(AUDIO_SERVICE);
+          if (am != null && am.isSpeakerphoneOn()) {
+            AppLog.write("VOICE_SPEAKER_ON pkg=" + voicePkg, null);
+            cancelVoice();
+            return;
+          }
+          if (gptSpeakerAttempts >= 1 && now - gptSpeakerLastClick >= 900) {
+            // Avoid toggling speakerphone back off if AudioManager state lags behind Telecom UI.
+            cancelVoice();
+            return;
+          }
+          visited = 0;
+          if (!isDialerCallConnected(root)) {
+            handler.removeCallbacks(retry);
+            handler.postDelayed(retry, 450);
+            return;
+          }
+          visited = 0;
+          if (gptSpeakerAttempts < 1 && findDialerSpeaker(root)) {
+            handler.removeCallbacks(retry);
+            handler.postDelayed(retry, 500);
+            return;
+          }
+        } else if (find(root, true)) {
+          AppLog.write("VOICE_ALREADY_ACTIVE pkg=" + voicePkg, null);
+          cancelVoice();
+          return;
+        }
+      }
       if (root != null && matchesVoiceApp(root.getPackageName())) {
         if (find(root, true)) {
           AppLog.write("VOICE_ALREADY_ACTIVE pkg=" + voicePkg, null);
@@ -199,7 +246,29 @@ public class ButtonService extends AccessibilityService {
           return;
         }
         visited = 0;
-        if ((!(isDoubaoTarget() || isGeminiTarget()) || (voiceClickAttempts < 3 && now - voiceButtonLastClick >= 1500))
+        if (isGptTarget()) {
+          if (!gptSpeakerPending
+              && voiceClickAttempts < 3
+              && now - voiceButtonLastClick >= 1500
+              && find(root, false)) {
+            AppLog.write("VOICE_CLICKED pkg=" + voicePkg, null);
+            gptSpeakerPending = true;
+            voiceUntil = Math.max(voiceUntil, now + 12000);
+            handler.removeCallbacks(retry);
+            handler.postDelayed(retry, 600);
+            return;
+          }
+          visited = 0;
+          if (!gptSpeakerPending
+              && gptDotAttempts < 3
+              && now - gptDotLastClick >= 1000
+              && findGptDot(root)) {
+            handler.removeCallbacks(retry);
+            handler.postDelayed(retry, 450);
+            return;
+          }
+        } else if ((!(isDoubaoTarget() || isGeminiTarget())
+                || (voiceClickAttempts < 3 && now - voiceButtonLastClick >= 1500))
             && find(root, false)) {
           if (isDoubaoTarget() || isGeminiTarget()) {
             handler.removeCallbacks(retry);
@@ -225,6 +294,11 @@ public class ButtonService extends AccessibilityService {
     voiceButtonStableSince = 0;
     voiceButtonLastClick = 0;
     voiceClickAttempts = 0;
+    gptDotLastClick = 0;
+    gptDotAttempts = 0;
+    gptSpeakerPending = false;
+    gptSpeakerLastClick = 0;
+    gptSpeakerAttempts = 0;
   }
 
   boolean isActiveDesc(String desc) {
@@ -249,8 +323,10 @@ public class ButtonService extends AccessibilityService {
           || desc.equalsIgnoreCase("Turn on camera");
     }
     return desc.equals("结束")
+        || desc.equals("结束通话")
         || desc.equals("关闭麦克风")
         || desc.equalsIgnoreCase("End")
+        || desc.equalsIgnoreCase("End call")
         || desc.equalsIgnoreCase("Mute microphone");
   }
 
@@ -279,13 +355,181 @@ public class ButtonService extends AccessibilityService {
           || desc.equalsIgnoreCase("Start Gemini Live")
           || desc.equalsIgnoreCase("Gemini Live");
     }
-    return desc.equals("语音模式")
-        || desc.equals("启动语音模式")
-        || desc.equals("开始语音对话")
-        || desc.equalsIgnoreCase("Voice mode")
-        || desc.equalsIgnoreCase("Start voice mode")
-        || desc.equals("语音")
-        || desc.equalsIgnoreCase("Start voice conversation");
+    if (!desc.equals("通话") && !desc.equalsIgnoreCase("Call") && !desc.equalsIgnoreCase("Start call")) {
+      return false;
+    }
+    android.graphics.Rect bounds = new android.graphics.Rect();
+    node.getBoundsInScreen(bounds);
+    return bounds.top >= 0
+        && bounds.bottom <= getResources().getDisplayMetrics().heightPixels / 3;
+  }
+
+  boolean isGptDotTrigger(android.view.accessibility.AccessibilityNodeInfo node, String desc) {
+    if (!"dot".equalsIgnoreCase(desc) || !node.isVisibleToUser()) return false;
+    android.view.accessibility.AccessibilityNodeInfo cur = node;
+    try {
+      for (int depth = 0; cur != null && depth < 4; depth++) {
+        if (cur.isSelected()) return false;
+        android.view.accessibility.AccessibilityNodeInfo parent = cur.getParent();
+        if (cur != node) cur.recycle();
+        cur = parent;
+      }
+    } finally {
+      if (cur != null && cur != node) cur.recycle();
+    }
+    return true;
+  }
+
+  boolean isDialerConnectingText(String s) {
+    if (s == null || s.isEmpty() || "null".equals(s)) return false;
+    String lower = s.toLowerCase(java.util.Locale.ROOT);
+    return s.contains("正在呼叫")
+        || s.contains("正在连接")
+        || s.contains("呼叫中")
+        || s.contains("拨号中")
+        || s.contains("挂断中")
+        || s.contains("已结束")
+        || lower.contains("calling")
+        || lower.contains("dialing")
+        || lower.contains("dialling")
+        || lower.contains("connecting")
+        || lower.contains("hanging up")
+        || lower.contains("ending")
+        || lower.contains("call ended");
+  }
+
+  boolean hasDialerConnectingState(android.view.accessibility.AccessibilityNodeInfo node) {
+    if (++visited > 512) return false;
+    if (node.isVisibleToUser()) {
+      String txt = String.valueOf(node.getText());
+      String desc = String.valueOf(node.getContentDescription());
+      if (isDialerConnectingText(txt) || isDialerConnectingText(desc)) return true;
+    }
+    for (int i = 0; i < node.getChildCount(); i++) {
+      android.view.accessibility.AccessibilityNodeInfo child = node.getChild(i);
+      if (child != null) {
+        try {
+          if (hasDialerConnectingState(child)) return true;
+        } finally {
+          child.recycle();
+        }
+      }
+    }
+    return false;
+  }
+
+  boolean isDialerCallConnected(android.view.accessibility.AccessibilityNodeInfo root) {
+    if (hasDialerConnectingState(root)) return false;
+    visited = 0;
+    return find(root, true);
+  }
+
+  boolean isDialerSpeakerNode(android.view.accessibility.AccessibilityNodeInfo node) {
+    if (!node.isVisibleToUser()) return false;
+    String txt = String.valueOf(node.getText());
+    String desc = String.valueOf(node.getContentDescription());
+    return "免提".equals(txt)
+        || "扬声器".equals(txt)
+        || "Speaker".equalsIgnoreCase(txt)
+        || "免提".equals(desc)
+        || "扬声器".equals(desc)
+        || "Speaker".equalsIgnoreCase(desc);
+  }
+
+  boolean findDialerSpeaker(android.view.accessibility.AccessibilityNodeInfo node) {
+    if (++visited > 512) return false;
+    if (isDialerSpeakerNode(node)) {
+      android.view.accessibility.AccessibilityNodeInfo cur = node;
+      try {
+        for (int depth = 0; cur != null && depth < 4; depth++) {
+          if (cur.isSelected() || cur.isChecked()) {
+            AppLog.write("VOICE_SPEAKER_ALREADY_SELECTED pkg=" + voicePkg, null);
+            cancelVoice();
+            return false;
+          }
+          android.view.accessibility.AccessibilityNodeInfo parent = cur.getParent();
+          if (cur != node) cur.recycle();
+          cur = parent;
+        }
+      } finally {
+        if (cur != null && cur != node) cur.recycle();
+      }
+      boolean accepted = performNodeOrGestureClick(node);
+      if (accepted) {
+        gptSpeakerLastClick = android.os.SystemClock.elapsedRealtime();
+        gptSpeakerAttempts++;
+        AppLog.write("VOICE_SPEAKER_CLICKED pkg=" + voicePkg, null);
+      }
+      return accepted;
+    }
+    for (int i = 0; i < node.getChildCount(); i++) {
+      android.view.accessibility.AccessibilityNodeInfo child = node.getChild(i);
+      if (child != null) {
+        try {
+          if (findDialerSpeaker(child)) return true;
+        } finally {
+          child.recycle();
+        }
+      }
+    }
+    return false;
+  }
+
+  boolean findGptDot(android.view.accessibility.AccessibilityNodeInfo node) {
+    if (++visited > 512) return false;
+    String desc = String.valueOf(node.getContentDescription());
+    if (isGptDotTrigger(node, desc)) {
+      boolean accepted = performNodeOrGestureClick(node);
+      if (accepted) {
+        gptDotLastClick = android.os.SystemClock.elapsedRealtime();
+        gptDotAttempts++;
+        voiceButtonBounds.setEmpty();
+        voiceButtonStableSince = 0;
+        AppLog.write("VOICE_DOT_CLICKED pkg=" + voicePkg + " attempt=" + gptDotAttempts, null);
+      }
+      return accepted;
+    }
+    for (int i = 0; i < node.getChildCount(); i++) {
+      android.view.accessibility.AccessibilityNodeInfo child = node.getChild(i);
+      if (child != null) {
+        try {
+          if (findGptDot(child)) return true;
+        } finally {
+          child.recycle();
+        }
+      }
+    }
+    return false;
+  }
+
+  boolean performNodeOrGestureClick(android.view.accessibility.AccessibilityNodeInfo node) {
+    android.view.accessibility.AccessibilityNodeInfo target = node;
+    try {
+      for (int depth = 0; target != null && depth < 5; depth++) {
+        if (target.isEnabled() && target.isClickable()
+            && target.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)) {
+          return true;
+        }
+        android.view.accessibility.AccessibilityNodeInfo parent = target.getParent();
+        if (target != node) target.recycle();
+        target = parent;
+      }
+    } finally {
+      if (target != null && target != node) target.recycle();
+    }
+    android.graphics.Rect r = new android.graphics.Rect();
+    node.getBoundsInScreen(r);
+    if (r.width() > 0 && r.height() > 0) {
+      android.graphics.Path path = new android.graphics.Path();
+      path.moveTo(r.centerX(), r.centerY());
+      return dispatchGesture(
+          new GestureDescription.Builder()
+              .addStroke(new GestureDescription.StrokeDescription(path, 0, 60))
+              .build(),
+          null,
+          null);
+    }
+    return false;
   }
 
   boolean find(android.view.accessibility.AccessibilityNodeInfo node, boolean active) {
@@ -296,24 +540,7 @@ public class ButtonService extends AccessibilityService {
             && ("com.larus.nova:id/realtime_call_root".equals(node.getViewIdResourceName())
                 || "com.larus.nova:id/voice_call_hangup".equals(node.getViewIdResourceName()))))) return true;
     if (!active && isVoiceTrigger(node, desc) && node.isVisibleToUser()) {
-      if (isDoubaoTarget() || isGeminiTarget()) return clickVoiceButton(node);
-      android.view.accessibility.AccessibilityNodeInfo target = node;
-      while (target != null) {
-        if (target.isClickable() && target.performAction(16)) return true;
-        target = target.getParent();
-      }
-      android.graphics.Rect r = new android.graphics.Rect();
-      node.getBoundsInScreen(r);
-      if (r.width() > 0 && r.height() > 0) {
-        android.graphics.Path path = new android.graphics.Path();
-        path.moveTo(r.centerX(), r.centerY());
-        return dispatchGesture(
-            new GestureDescription.Builder()
-                .addStroke(new GestureDescription.StrokeDescription(path, 0, 60))
-                .build(),
-            null,
-            null);
-      }
+      return clickVoiceButton(node);
     }
     for (int i = 0; i < node.getChildCount(); i++) {
       android.view.accessibility.AccessibilityNodeInfo child = node.getChild(i);

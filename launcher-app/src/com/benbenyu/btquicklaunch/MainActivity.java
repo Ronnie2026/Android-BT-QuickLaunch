@@ -2052,11 +2052,7 @@ public class MainActivity extends Activity {
   void open(String pkg, boolean voice) {
     if (voice && supportsVoice(pkg)) ButtonService.requestVoice(pkg);
     try {
-      Intent in =
-          voice && pkg.equals("com.openai.chatgpt")
-              ? new Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://chatgpt.com/voice"))
-                  .setPackage(pkg)
-              : getPackageManager().getLaunchIntentForPackage(pkg);
+      Intent in = getPackageManager().getLaunchIntentForPackage(pkg);
       if (in == null) throw new Exception();
       startActivity(in.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
     } catch (Exception e) {
@@ -2342,7 +2338,7 @@ public class MainActivity extends Activity {
       card.addView(IosUi.divider(this, paper));
       String voiceTitle =
           gpt
-              ? "自动进入语音通话"
+              ? "打开 ChatGPT 后自动点击 DOT 并点击右上角通话，进入 DOT 通话模式"
               : "com.larus.nova".equals(slotPkg)
                   ? "打开豆包后自动点击右上角电话，进入通话模式"
                   : "自动进入 Gemini Live 语音（会先收起键盘）";

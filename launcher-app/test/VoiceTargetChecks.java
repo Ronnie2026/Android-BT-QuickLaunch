@@ -37,7 +37,16 @@ public final class VoiceTargetChecks {
       ButtonService.voicePkg = "com.openai.chatgpt";
       check(service.matchesVoiceApp("com.openai.chatgpt"), "GPT target preserved");
       check(!service.matchesVoiceApp("com.larus.nova"), "Doubao rejected for GPT request");
-      check(service.isVoiceTrigger(phone, "语音模式"), "GPT voice trigger preserved");
+      phone.setBoundsInScreen(new android.graphics.Rect(945, 142, 1013, 210));
+      check(service.isVoiceTrigger(phone, "通话"), "GPT DOT call trigger recognized");
+      check(!service.isVoiceTrigger(phone, "开始语音对话"), "Chat tab voice button rejected so DOT tab is entered");
+      phone.setBoundsInScreen(new android.graphics.Rect(506, 2234, 574, 2287));
+      phone.setVisibleToUser(true);
+      phone.setSelected(false);
+      check(service.isGptDotTrigger(phone, "dot"), "GPT DOT tab trigger recognized");
+      phone.setSelected(true);
+      check(!service.isGptDotTrigger(phone, "dot"), "Selected DOT tab is not re-clicked");
+      check(service.isActiveDesc("结束通话"), "GPT active call label recognized");
       ButtonService.voicePkg = "com.google.android.apps.bard";
       check(service.matchesVoiceApp("com.google.android.googlequicksearchbox"), "Gemini host preserved");
       check(service.isVoiceTrigger(phone, "打开 Gemini Live"), "Gemini voice trigger preserved");

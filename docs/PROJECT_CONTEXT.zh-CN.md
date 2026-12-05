@@ -16,8 +16,8 @@ Android-BT-QuickLaunch 将安卓旧手机改造成专用车载语音终端。通
 
 1. `ButtonService` 是安卓无障碍服务，过滤指定外接键盘的数字键 1/2/3；双击启动对应的前三个应用位，三键同时按下请求清理后台。
 2. 服务唤醒手机并向 `MainActivity` 传递 `button_action`。应用位按保存的配置执行：目标包名、可选前置应用、等待时间和自动语音开关。
-3. 对启用网络保护的应用，`ProxyGuard` 先检查本地网络、VPN 和 Clash 状态（必要时启动 Clash 后复检）；开启“启动前校验出口节点”（`proxy_require_jp`）时，还会优先经本地 Clash 代理端口探测外网出口国家（`chatgpt.com/cdn-cgi/trace`、`cloudflare.com/cdn-cgi/trace` 或 `ipinfo.io/country`，兼容分应用 VPN 模式），不在安全节点范围内或不通时拦截启动。进程检查同时识别原生 mihomo/clash 内核（软路由／透明代理模式：经 iptables 重定向、无 VPN 网络或 tun 接口），且原生内核存活时 `ProxyGuard.start()` 不会再拉起 Clash Meta 应用，以避免端口与 VPN 冲突。这些检查仍不能证明账号额度充足。
-4. 支持自动语音的应用启用相应开关后，桌面启动应用并发起有时限的无障碍搜索。GPT 启动还使用限定目标包名的 `https://chatgpt.com/voice` Intent。
+3. 对启用网络保护的应用，`ProxyGuard` 先检查本地网络、VPN 和 Clash 状态（必要时启动 Clash 后复检）；开启“启动前校验出口节点”（`proxy_require_jp`）时，优先通过 `su -M` 直接读取 Clash Meta 本地的 `service.xml` 与 `profiles` 数据库中的当前选中节点地区，仅在本地节点信息不可用或名称无法识别地区时才回退到经本地 Clash 代理端口的外网探测（`chatgpt.com/cdn-cgi/trace`、`cloudflare.com/cdn-cgi/trace` 或 `ipinfo.io/country`），不在安全节点范围内或不通时拦截启动。进程检查同时识别原生 mihomo/clash 内核（软路由／透明代理模式：经 iptables 重定向、无 VPN 网络或 tun 接口），且原生内核存活时 `ProxyGuard.start()` 不会再拉起 Clash Meta 应用，以避免端口与 VPN 冲突。这些检查仍不能证明账号额度充足。
+4. 支持自动语音的应用启用相应开关后，桌面启动应用并发起有时限的无障碍搜索。GPT 通过常规应用启动 Intent 打开，并由 `ButtonService` 自动切换 DOT 并进入通话且开启免提。
 5. 语音匹配限定在目标应用包名内。Gemini 启动包名为 `com.google.android.apps.bard`，但显示界面可能属于 `com.google.android.googlequicksearchbox`。
 
 目前已集成 GPT、豆包和 Gemini 的语音入口。Grok（`ai.x.grok`）与 Grok Bot（`ai.x.grok.bot`）是两个独立应用，本基线均未适配自动语音入口。安装应用或把应用加入代理列表，不代表自动获得语音适配。
@@ -39,7 +39,7 @@ Android-BT-QuickLaunch 将安卓旧手机改造成专用车载语音终端。通
 
 | 应用 | 入口识别 | 点击与结束判断 |
 |---|---|---|
-| GPT | “语音模式／Voice mode”等无障碍描述；启动时还使用限定包名的语音 URL | 优先点击节点或父节点，必要时按识别出的边界模拟手势。当前点击请求被接受即结束搜索；也能通过已有通话控件描述结束搜索。没有豆包／Gemini 同样的点击后确认循环。 |
+| GPT | 未选中的 `dot` 标签（`content-desc="dot"`），随后匹配屏幕上三分之一区域内的 `通话` / `Call` / `Start call` 描述 | 若尚未选中 `dot`，先点击切换；待右上角 `通话` 按钮边界稳定 350 毫秒后点击，进入系统通话界面（`com.oneplus.dialer` / `com.android.incallui`）且通话已接通（不再处于 `正在呼叫…` / `Calling…` / `Connecting…` 状态）、系统免提未开启时自动点击一次 `免提` / `扬声器` / `Speaker`。识别到“结束通话 / End call”等已有通话描述时直接结束搜索。 |
 | 豆包 | `com.larus.nova:id/real_time_call` 或 `com.larus.nova:id/real_time_call_ic_container`；“打电话”描述作为兜底，限定在屏幕上三分之一 | 优先节点／父节点点击，必要时按识别出的边界手势点击或重试。通过可见通话根节点／挂断 ID 或“挂断通话”等描述确认。 |
 | Gemini | `com.google.android.googlequicksearchbox:id/assistant_robin_input_voice_chat_button_compose` 或“打开 Gemini Live／Open Gemini Live”等描述 | 按识别到的按钮边界模拟手势，通过“结束 Live 模式”“打开/关闭麦克风”等可见描述确认；检测到输入法窗口时先收起再搜索。 |
 
