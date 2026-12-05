@@ -180,4 +180,106 @@ final class IosUi {
     row.setOnClickListener(v -> action.run());
     return row;
   }
+
+  static final class CarAlert {
+    final android.app.AlertDialog dialog;
+    final TextView messageView;
+
+    CarAlert(android.app.AlertDialog dialog, TextView messageView) {
+      this.dialog = dialog;
+      this.messageView = messageView;
+    }
+  }
+
+  /** Large, minimal, high-contrast alert card designed for in-car glancing and tapping. */
+  static CarAlert showCarAlert(
+      Context c,
+      boolean paper,
+      String title,
+      String message,
+      int titleAccentColor,
+      String primaryLabel,
+      Runnable onPrimary,
+      String secondaryLabel,
+      Runnable onSecondary,
+      boolean cancelable,
+      android.content.DialogInterface.OnCancelListener onCancel) {
+    LinearLayout card = new LinearLayout(c);
+    card.setOrientation(LinearLayout.VERTICAL);
+    card.setPadding(dp(c, 26), dp(c, 24), dp(c, 26), dp(c, 22));
+    GradientDrawable bg = roundRect(cardColor(paper), 24, c);
+    bg.setStroke(dp(c, 1), dividerColor(paper));
+    card.setBackground(bg);
+
+    TextView titleView = new TextView(c);
+    titleView.setText(title);
+    titleView.setTextSize(23);
+    titleView.setTypeface(Typeface.DEFAULT_BOLD);
+    titleView.setTextColor(titleAccentColor != 0 ? titleAccentColor : textPrimary(paper));
+    titleView.setPadding(0, 0, 0, dp(c, 10));
+    card.addView(titleView);
+
+    TextView msgView = new TextView(c);
+    msgView.setText(message);
+    msgView.setTextSize(17);
+    msgView.setLineSpacing(dp(c, 4), 1f);
+    msgView.setTextColor(paper ? 0xff3a3a3c : 0xffe5e5ea);
+    msgView.setPadding(0, 0, 0, dp(c, 22));
+    card.addView(msgView);
+
+    LinearLayout actions = new LinearLayout(c);
+    actions.setOrientation(LinearLayout.HORIZONTAL);
+    actions.setGravity(Gravity.CENTER_VERTICAL);
+    card.addView(actions);
+
+    android.app.AlertDialog.Builder b = new android.app.AlertDialog.Builder(c);
+    b.setView(card);
+    b.setCancelable(cancelable);
+    if (onCancel != null) b.setOnCancelListener(onCancel);
+    android.app.AlertDialog dialog = b.create();
+
+    if (secondaryLabel != null && !secondaryLabel.isEmpty()) {
+      TextView sec = new TextView(c);
+      sec.setText(secondaryLabel);
+      sec.setTextSize(18);
+      sec.setTypeface(Typeface.DEFAULT_BOLD);
+      sec.setGravity(Gravity.CENTER);
+      sec.setTextColor(textPrimary(paper));
+      sec.setBackground(roundRect(pillColor(paper), 16, c));
+      sec.setOnClickListener(
+          v -> {
+            dialog.dismiss();
+            if (onSecondary != null) onSecondary.run();
+          });
+      LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(0, dp(c, 56), 1f);
+      slp.setMarginEnd(dp(c, 12));
+      actions.addView(sec, slp);
+    }
+
+    if (primaryLabel != null && !primaryLabel.isEmpty()) {
+      TextView pri = new TextView(c);
+      pri.setText(primaryLabel);
+      pri.setTextSize(18);
+      pri.setTypeface(Typeface.DEFAULT_BOLD);
+      pri.setGravity(Gravity.CENTER);
+      pri.setTextColor(Color.WHITE);
+      pri.setBackground(roundRect(accent(paper), 16, c));
+      pri.setOnClickListener(
+          v -> {
+            dialog.dismiss();
+            if (onPrimary != null) onPrimary.run();
+          });
+      LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(0, dp(c, 56), 1.35f);
+      actions.addView(pri, plp);
+    }
+
+    dialog.show();
+    if (dialog.getWindow() != null) {
+      dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
+      int screenW = c.getResources().getDisplayMetrics().widthPixels;
+      int targetW = Math.min(dp(c, 520), screenW * 88 / 100);
+      dialog.getWindow().setLayout(targetW, -2);
+    }
+    return new CarAlert(dialog, msgView);
+  }
 }

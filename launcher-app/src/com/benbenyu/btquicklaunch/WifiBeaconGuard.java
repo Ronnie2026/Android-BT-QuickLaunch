@@ -31,6 +31,7 @@ final class WifiBeaconGuard {
   long lastSeenAtMs;
   long lastSleepAtMs;
   AlertDialog countdownDialog;
+  android.widget.TextView countdownMessageView;
   int countdownRemaining;
   String countdownTarget = "";
   long countdownMissingMs;
@@ -49,7 +50,11 @@ final class WifiBeaconGuard {
             triggerSystemSleep(target, missing);
             return;
           }
-          countdownDialog.setMessage(formatCountdownMessage(countdownTarget, countdownRemaining));
+          if (countdownMessageView != null) {
+            countdownMessageView.setText(formatCountdownMessage(countdownTarget, countdownRemaining));
+          } else {
+            countdownDialog.setMessage(formatCountdownMessage(countdownTarget, countdownRemaining));
+          }
           handler.postDelayed(this, 1000L);
         }
       };
@@ -121,6 +126,7 @@ final class WifiBeaconGuard {
       } catch (Exception ignored) {
       }
       countdownDialog = null;
+      countdownMessageView = null;
     }
   }
 
@@ -186,39 +192,39 @@ final class WifiBeaconGuard {
     countdownTarget = target;
     countdownMissingMs = missingMs;
     countdownRemaining = COUNTDOWN_SECONDS;
-    countdownDialog =
-        new AlertDialog.Builder(activity)
-            .setTitle("即将进入锁屏休眠")
-            .setMessage(formatCountdownMessage(target, countdownRemaining))
-            .setCancelable(true)
-            .setPositiveButton(
-                "保持亮屏",
-                (d, w) -> {
-                  dismissCountdown();
-                  resetTimer();
-                  if (activity.idlePower != null) activity.idlePower.activity("beacon_cancel");
-                })
-            .setNegativeButton(
-                "立即休眠",
-                (d, w) -> {
-                  dismissCountdown();
-                  lastSleepAtMs = SystemClock.elapsedRealtime();
-                  lastSeenAtMs = lastSleepAtMs;
-                  triggerSystemSleep(target, missingMs);
-                })
-            .setOnCancelListener(
-                d -> {
-                  dismissCountdown();
-                  resetTimer();
-                  if (activity.idlePower != null) activity.idlePower.activity("beacon_cancel");
-                })
-            .create();
-    countdownDialog.show();
+    IosUi.CarAlert alert =
+        IosUi.showCarAlert(
+            activity,
+            activity.lightPaper(),
+            "即将锁屏休眠",
+            formatCountdownMessage(target, countdownRemaining),
+            0xffff9f0a,
+            "保持亮屏",
+            () -> {
+              dismissCountdown();
+              resetTimer();
+              if (activity.idlePower != null) activity.idlePower.activity("beacon_cancel");
+            },
+            "立即休眠",
+            () -> {
+              dismissCountdown();
+              lastSleepAtMs = SystemClock.elapsedRealtime();
+              lastSeenAtMs = lastSleepAtMs;
+              triggerSystemSleep(target, missingMs);
+            },
+            true,
+            d -> {
+              dismissCountdown();
+              resetTimer();
+              if (activity.idlePower != null) activity.idlePower.activity("beacon_cancel");
+            });
+    countdownDialog = alert.dialog;
+    countdownMessageView = alert.messageView;
     handler.postDelayed(countdownTick, 1000L);
   }
 
   static String formatCountdownMessage(String target, int seconds) {
-    return "未检测到目标 Wi-Fi（" + target + "），" + Math.max(1, seconds) + " 秒无响应将自动进入锁屏休眠模式。";
+    return "未检测到 Wi-Fi（" + target + "）\n" + Math.max(1, seconds) + " 秒后自动锁屏";
   }
 
   boolean isSsidVisible(String target) {

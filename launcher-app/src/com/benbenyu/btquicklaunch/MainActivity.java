@@ -2211,30 +2211,36 @@ public class MainActivity extends Activity {
                   }
                   busy = false;
                   String allowed = ProxyGuard.allowedRegionsSummary(p);
-                  String title =
-                      exit.reachable ? "节点区域不符拦截（防封号）" : "代理节点不通，已拦截进入";
+                  String title = exit.reachable ? "节点区域不符" : "代理节点不通";
                   String msg =
                       exit.reachable
-                          ? ("检测到当前代理出口国家为「"
+                          ? ("当前节点："
+                              + ProxyGuard.countryDisplayName(exit.country)
+                              + " ("
                               + exit.country
-                              + "」"
-                              + (exit.ip.isEmpty() ? "" : "（" + exit.ip + "）")
-                              + "，不在允许的安全节点范围（"
+                              + ")\n允许区域："
                               + allowed
-                              + "）内！\n\n为防止账号风控封号，已阻止打开该应用。请前往 Clash Meta / mihomo 控制面板切换节点。")
-                          : ("Clash 虽然已启动，但当前外网探测不通（"
+                              + "\n已拦截打开，请前往 Clash 切换节点")
+                          : ("当前无法连接外网（"
                               + exit.error
-                              + "）。\n\n已阻止打开该应用，请检查网络或前往 Clash Meta 切换可用节点。");
+                              + "）\n已拦截打开，请切换可用节点");
                   if (proxyInterceptDialog != null && proxyInterceptDialog.isShowing()) {
                     proxyInterceptDialog.dismiss();
                   }
                   proxyInterceptDialog =
-                      new AlertDialog.Builder(this)
-                          .setTitle(title)
-                          .setMessage(msg)
-                          .setPositiveButton("打开 Clash", (d, w) -> ProxyGuard.openClashUi(this))
-                          .setNegativeButton("取消", null)
-                          .show();
+                      IosUi.showCarAlert(
+                              this,
+                              lightPaper(),
+                              title,
+                              msg,
+                              0xffff9f0a,
+                              "打开 Clash",
+                              () -> ProxyGuard.openClashUi(this),
+                              "关闭",
+                              null,
+                              true,
+                              null)
+                          .dialog;
                 });
           });
     } catch (java.util.concurrent.RejectedExecutionException e) {
