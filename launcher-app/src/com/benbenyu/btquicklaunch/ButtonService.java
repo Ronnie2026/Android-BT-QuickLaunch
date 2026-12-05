@@ -240,9 +240,36 @@ public class ButtonService extends AccessibilityService {
         }
       }
       if (root != null && matchesVoiceApp(root.getPackageName())) {
-        if (find(root, true)) {
+        if (!gptSpeakerPending && find(root, true)) {
           AppLog.write("VOICE_ALREADY_ACTIVE pkg=" + voicePkg, null);
           cancelVoice();
+          return;
+        }
+        if (isGptTarget() && gptSpeakerPending) {
+          visited = 0;
+          if (find(root, true)) {
+            android.media.AudioManager am =
+                (android.media.AudioManager) getSystemService(AUDIO_SERVICE);
+            if (am != null && am.isSpeakerphoneOn()) {
+              AppLog.write("VOICE_SPEAKER_ON pkg=" + voicePkg, null);
+              cancelVoice();
+              return;
+            }
+            if (gptSpeakerAttempts >= 2 && now - gptSpeakerLastClick >= 900) {
+              cancelVoice();
+              return;
+            }
+            visited = 0;
+            if (gptSpeakerAttempts < 2
+                && now - gptSpeakerLastClick >= 700
+                && findGptAudioOutput(root)) {
+              handler.removeCallbacks(retry);
+              handler.postDelayed(retry, 500);
+              return;
+            }
+          }
+          handler.removeCallbacks(retry);
+          handler.postDelayed(retry, 450);
           return;
         }
         visited = 0;
@@ -422,6 +449,57 @@ public class ButtonService extends AccessibilityService {
     if (hasDialerConnectingState(root)) return false;
     visited = 0;
     return find(root, true);
+  }
+
+  boolean isGptAudioOptionNode(android.view.accessibility.AccessibilityNodeInfo node) {
+    if (!node.isVisibleToUser()) return false;
+    String txt = String.valueOf(node.getText());
+    String desc = String.valueOf(node.getContentDescription());
+    return "扬声器".equals(txt)
+        || "免提".equals(txt)
+        || "Speaker".equalsIgnoreCase(txt)
+        || "扬声器".equals(desc)
+        || "免提".equals(desc)
+        || "Speaker".equalsIgnoreCase(desc);
+  }
+
+  boolean isGptAudioToggleNode(android.view.accessibility.AccessibilityNodeInfo node) {
+    if (!node.isVisibleToUser()) return false;
+    String desc = String.valueOf(node.getContentDescription());
+    return "更改音频输出".equals(desc)
+        || "Change audio output".equalsIgnoreCase(desc)
+        || "Audio output".equalsIgnoreCase(desc);
+  }
+
+  boolean findGptAudioOutput(android.view.accessibility.AccessibilityNodeInfo root) {
+    if (findGptAudioNode(root, true)) return true;
+    visited = 0;
+    return findGptAudioNode(root, false);
+  }
+
+  boolean findGptAudioNode(
+      android.view.accessibility.AccessibilityNodeInfo node, boolean optionOnly) {
+    if (++visited > 512) return false;
+    if (optionOnly ? isGptAudioOptionNode(node) : isGptAudioToggleNode(node)) {
+      boolean accepted = performNodeOrGestureClick(node);
+      if (accepted) {
+        gptSpeakerLastClick = android.os.SystemClock.elapsedRealtime();
+        gptSpeakerAttempts++;
+        AppLog.write("VOICE_SPEAKER_CLICKED pkg=" + voicePkg + " attempt=" + gptSpeakerAttempts, null);
+      }
+      return accepted;
+    }
+    for (int i = 0; i < node.getChildCount(); i++) {
+      android.view.accessibility.AccessibilityNodeInfo child = node.getChild(i);
+      if (child != null) {
+        try {
+          if (findGptAudioNode(child, optionOnly)) return true;
+        } finally {
+          child.recycle();
+        }
+      }
+    }
+    return false;
   }
 
   boolean isDialerSpeakerNode(android.view.accessibility.AccessibilityNodeInfo node) {
