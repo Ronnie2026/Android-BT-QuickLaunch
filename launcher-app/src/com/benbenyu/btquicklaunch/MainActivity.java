@@ -173,13 +173,12 @@ public class MainActivity extends Activity {
   }
 
   void refreshVpnRegionNow(boolean notifyToast) {
-    if (!vpnRegionChecking.compareAndSet(false, true)) return;
     try {
       regionWorker.execute(
           () -> {
             ProxyGuard.ExitIpResult exit = null;
             try {
-              exit = ProxyGuard.checkExitCountry();
+              exit = ProxyGuard.checkExitCountry(this);
             } finally {
               final ProxyGuard.ExitIpResult result =
                   exit != null ? exit : new ProxyGuard.ExitIpResult(false, "", "", "探测异常");
@@ -2099,7 +2098,7 @@ public class MainActivity extends Activity {
     return p.getBoolean("proxy_guard", true) && ProxyGuard.shouldGuard(p, pkg);
   }
 
-  static final int PROXY_RETRIES = 4, NETWORK_WAITS = 3;
+  static final int PROXY_RETRIES = 8, NETWORK_WAITS = 3;
 
   /**
    * Launch flow:
@@ -2139,11 +2138,11 @@ public class MainActivity extends Activity {
                     }
                     Toast.makeText(this, "未检测到 VPN，正在启动 Clash Meta…", 0).show();
                     ProxyGuard.start(this);
-                    retryGuarded(i, generation, pkg, true, 1, 1500);
+                    retryGuarded(i, generation, pkg, true, 1, 600);
                     return;
                   }
                   if (attempt < PROXY_RETRIES) {
-                    retryGuarded(i, generation, pkg, true, attempt + 1, 1500);
+                    retryGuarded(i, generation, pkg, true, attempt + 1, 600);
                     return;
                   }
                   failGuarded(pkg, gpt, "未检测到 Clash Meta / mihomo 代理运行，请手动检查");
@@ -2197,7 +2196,7 @@ public class MainActivity extends Activity {
     try {
       networkWorker.execute(
           () -> {
-            ProxyGuard.ExitIpResult exit = ProxyGuard.checkExitCountry();
+            ProxyGuard.ExitIpResult exit = ProxyGuard.checkExitCountry(this);
             h.post(
                 () -> {
                   if (isDestroyed() || isFinishing()) return;
@@ -2268,6 +2267,7 @@ public class MainActivity extends Activity {
     try {
       networkWorker.execute(
           () -> {
+            ProxyGuard.ensureBatteryWhitelist();
             ProxyGuard.Status s = ProxyGuard.check(this);
             uiHandler.post(
                 () -> {
@@ -2287,7 +2287,7 @@ public class MainActivity extends Activity {
               ProxyGuard.Status s = ProxyGuard.check(this);
               String extra = "";
               if (s.ready() && p.getBoolean(ProxyGuard.PREF_REQUIRE_JP, true)) {
-                ProxyGuard.ExitIpResult exit = ProxyGuard.checkExitCountry();
+                ProxyGuard.ExitIpResult exit = ProxyGuard.checkExitCountry(this);
                 extra = "  出口=" + (exit.reachable ? exit.country : "不通");
               }
               final String text = s.summary() + extra;

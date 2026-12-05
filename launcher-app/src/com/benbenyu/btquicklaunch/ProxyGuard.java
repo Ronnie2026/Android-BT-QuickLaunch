@@ -308,6 +308,14 @@ final class ProxyGuard {
   }
 
   static ExitIpResult checkExitCountry() {
+    return checkExitCountry(null);
+  }
+
+  static ExitIpResult checkExitCountry(Context c) {
+    if (c != null) {
+      ExitIpResult local = readClashLocalRegion(c);
+      if (local != null) return local;
+    }
     int proxyPort = findOpenLocalPort();
     String[] traceUrls = {
       "https://chatgpt.com/cdn-cgi/trace",
@@ -393,5 +401,155 @@ final class ProxyGuard {
     } finally {
       if (conn != null) conn.disconnect();
     }
+  }
+
+  static void ensureBatteryWhitelist() {
+    try {
+      java.lang.Process p =
+          new ProcessBuilder("su", "-c", "dumpsys deviceidle whitelist +" + CLASH).start();
+      p.waitFor(3, java.util.concurrent.TimeUnit.SECONDS);
+    } catch (Exception ignored) {
+    }
+  }
+
+  private static ExitIpResult readClashLocalRegion(Context c) {
+    java.io.File tmp = new java.io.File(c.getCacheDir(), "clash_profiles.db");
+    java.io.File tmpWal = new java.io.File(c.getCacheDir(), "clash_profiles.db-wal");
+    java.io.File tmpShm = new java.io.File(c.getCacheDir(), "clash_profiles.db-shm");
+    try {
+      String dbBase = "/data/data/" + CLASH + "/databases/profiles";
+      String cmd =
+          "cat /data/data/"
+              + CLASH
+              + "/shared_prefs/service.xml && cp "
+              + dbBase
+              + " "
+              + tmp.getAbsolutePath()
+              + " && (cp "
+              + dbBase
+              + "-wal "
+              + tmpWal.getAbsolutePath()
+              + " 2>/dev/null || true) && (cp "
+              + dbBase
+              + "-shm "
+              + tmpShm.getAbsolutePath()
+              + " 2>/dev/null || true) && chmod 666 "
+              + tmp.getAbsolutePath()
+              + "*";
+      java.lang.Process p = new ProcessBuilder("su", "-M", "-c", cmd).start();
+      java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+      byte[] buf = new byte[2048];
+      int n;
+      try (java.io.InputStream in = p.getInputStream()) {
+        while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+      }
+      if (!p.waitFor(3, java.util.concurrent.TimeUnit.SECONDS) || p.exitValue() != 0 || !tmp.exists()) {
+        AppLog.write("PROXY_NODE_LOCAL_MISS step=cmd exit=" + (p.isAlive() ? -1 : p.exitValue()) + " exists=" + tmp.exists(), null);
+        return null;
+      }
+      String xml = out.toString(java.nio.charset.StandardCharsets.UTF_8.name());
+      String uuid = extractXmlString(xml, "active_profile");
+      if (uuid.isEmpty()) {
+        AppLog.write("PROXY_NODE_LOCAL_MISS step=uuid xmlLen=" + xml.length(), null);
+        return null;
+      }
+      java.util.LinkedHashMap<String, String> selections = new java.util.LinkedHashMap<>();
+      try (android.database.sqlite.SQLiteDatabase db =
+              android.database.sqlite.SQLiteDatabase.openDatabase(
+                  tmp.getAbsolutePath(),
+                  null,
+                  android.database.sqlite.SQLiteDatabase.OPEN_READWRITE
+                      | android.database.sqlite.SQLiteDatabase.NO_LOCALIZED_COLLATORS);
+          android.database.Cursor cur =
+              db.rawQuery(
+                  "SELECT proxy, selected FROM selections WHERE uuid = ?", new String[] {uuid})) {
+        while (cur.moveToNext()) {
+          String proxy = cur.getString(0);
+          String selected = cur.getString(1);
+          if (proxy != null && selected != null) selections.put(proxy, selected);
+        }
+      }
+      if (selections.isEmpty()) {
+        AppLog.write("PROXY_NODE_LOCAL_MISS step=empty uuid=" + uuid, null);
+        return null;
+      }
+      String node = resolveSelectedNode(selections);
+      String code = inferCountryFromNodeName(node);
+      if (code.isEmpty()) {
+        AppLog.write("PROXY_NODE_LOCAL_MISS step=code node=" + node, null);
+        return null;
+      }
+      AppLog.write("PROXY_NODE_LOCAL node=" + node + " country=" + code, null);
+      return new ExitIpResult(true, code, "", "");
+    } catch (Exception e) {
+      AppLog.write("PROXY_NODE_LOCAL_ERR " + e.getClass().getSimpleName() + ":" + e.getMessage(), null);
+      return null;
+    } finally {
+      tmp.delete();
+      tmpWal.delete();
+      tmpShm.delete();
+    }
+  }
+
+  private static String extractXmlString(String xml, String name) {
+    java.util.regex.Matcher m =
+        java.util.regex.Pattern.compile(
+                "<string\\s+name=\"" + java.util.regex.Pattern.quote(name) + "\">([^<]+)</string>")
+            .matcher(xml);
+    return m.find() ? m.group(1).trim() : "";
+  }
+
+  private static String resolveSelectedNode(java.util.Map<String, String> selections) {
+    String cur = null;
+    String[] preferredGroups = {"Proxy", "节点选择", "手动切换", "GLOBAL"};
+    for (String g : preferredGroups) {
+      if (selections.containsKey(g)) {
+        cur = selections.get(g);
+        break;
+      }
+    }
+    if (cur == null) cur = selections.values().iterator().next();
+    for (int depth = 0; depth < 4 && cur != null && selections.containsKey(cur); depth++) {
+      String next = selections.get(cur);
+      if (next == null || next.equals(cur)) break;
+      cur = next;
+    }
+    return cur == null ? "" : cur;
+  }
+
+  static String inferCountryFromNodeName(String name) {
+    if (name == null || name.isEmpty()) return "";
+    String upper = name.toUpperCase(java.util.Locale.ROOT);
+    if (name.contains("日本") || name.contains("东京") || name.contains("大阪")
+        || hasCodeToken(upper, "JP") || upper.contains("TOKYO") || upper.contains("OSAKA")) return "JP";
+    if (name.contains("美国") || hasCodeToken(upper, "US") || hasCodeToken(upper, "USA")
+        || upper.contains("LOS ANGELES") || upper.contains("SAN JOSE")
+        || upper.contains("SEATTLE") || upper.contains("NEW YORK")) return "US";
+    if (name.contains("新加坡") || name.contains("狮城")
+        || hasCodeToken(upper, "SG") || upper.contains("SINGAPORE")) return "SG";
+    if (name.contains("台湾") || name.contains("台北")
+        || hasCodeToken(upper, "TW") || upper.contains("TAIWAN") || upper.contains("TAIPEI")) return "TW";
+    if (name.contains("香港") || hasCodeToken(upper, "HK") || upper.contains("HONG KONG")) return "HK";
+    if (name.contains("韩国") || name.contains("首尔")
+        || hasCodeToken(upper, "KR") || upper.contains("KOREA") || upper.contains("SEOUL")) return "KR";
+    if (name.contains("英国") || name.contains("伦敦")
+        || hasCodeToken(upper, "GB") || hasCodeToken(upper, "UK") || upper.contains("LONDON")) return "GB";
+    if (name.contains("德国") || name.contains("法兰克福")
+        || hasCodeToken(upper, "DE") || upper.contains("GERMANY") || upper.contains("FRANKFURT")) return "DE";
+    if (name.contains("中国") || name.contains("直连") || name.contains("回国")
+        || hasCodeToken(upper, "CN") || hasCodeToken(upper, "DIRECT")) return "CN";
+    return "";
+  }
+
+  private static boolean hasCodeToken(String upper, String code) {
+    int idx = 0;
+    while ((idx = upper.indexOf(code, idx)) >= 0) {
+      boolean leftOk = idx == 0 || !Character.isLetter(upper.charAt(idx - 1));
+      int end = idx + code.length();
+      boolean rightOk = end >= upper.length() || !Character.isLetter(upper.charAt(end));
+      if (leftOk && rightOk) return true;
+      idx = end;
+    }
+    return false;
   }
 }

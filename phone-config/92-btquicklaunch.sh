@@ -5,6 +5,7 @@ PKG=com.benbenyu.btquicklaunch
 SERVICE=$PKG/com.benbenyu.btquicklaunch.ButtonService
 cmd package set-home-activity $PKG/.MainActivity
 dumpsys deviceidle whitelist +$PKG
+dumpsys deviceidle whitelist +com.github.metacubex.clash.meta
 pm grant $PKG android.permission.RECEIVE_SMS 2>/dev/null || true
 pm grant $PKG android.permission.READ_SMS 2>/dev/null || true
 pm grant $PKG android.permission.READ_PHONE_STATE 2>/dev/null || true
