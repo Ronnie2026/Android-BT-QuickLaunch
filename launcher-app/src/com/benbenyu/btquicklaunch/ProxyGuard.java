@@ -412,7 +412,15 @@ final class ProxyGuard {
     }
   }
 
+  private static volatile ExitIpResult lastLocalResult;
+  private static volatile long lastLocalAt;
+
   private static ExitIpResult readClashLocalRegion(Context c) {
+    long now = android.os.SystemClock.elapsedRealtime();
+    ExitIpResult cached = lastLocalResult;
+    if (cached != null && now - lastLocalAt < 3000) {
+      return cached;
+    }
     java.io.File tmp = new java.io.File(c.getCacheDir(), "clash_profiles.db");
     java.io.File tmpWal = new java.io.File(c.getCacheDir(), "clash_profiles.db-wal");
     java.io.File tmpShm = new java.io.File(c.getCacheDir(), "clash_profiles.db-shm");
@@ -480,7 +488,10 @@ final class ProxyGuard {
         return null;
       }
       AppLog.write("PROXY_NODE_LOCAL node=" + node + " country=" + code, null);
-      return new ExitIpResult(true, code, "", "");
+      ExitIpResult res = new ExitIpResult(true, code, "", "");
+      lastLocalResult = res;
+      lastLocalAt = android.os.SystemClock.elapsedRealtime();
+      return res;
     } catch (Exception e) {
       AppLog.write("PROXY_NODE_LOCAL_ERR " + e.getClass().getSimpleName() + ":" + e.getMessage(), null);
       return null;

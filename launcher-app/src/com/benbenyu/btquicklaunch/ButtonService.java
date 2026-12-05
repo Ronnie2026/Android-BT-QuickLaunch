@@ -291,7 +291,13 @@ public class ButtonService extends AccessibilityService {
               && now - gptDotLastClick >= 1000
               && findGptDot(root)) {
             handler.removeCallbacks(retry);
-            handler.postDelayed(retry, 450);
+            handler.postDelayed(retry, 250);
+            return;
+          }
+          if (!gptSpeakerPending && voiceButtonStableSince > 0) {
+            long wait = Math.max(50, 360 - (now - voiceButtonStableSince));
+            handler.removeCallbacks(retry);
+            handler.postDelayed(retry, wait);
             return;
           }
         } else if ((!(isDoubaoTarget() || isGeminiTarget())
@@ -311,7 +317,12 @@ public class ButtonService extends AccessibilityService {
       if (root != null) root.recycle();
     }
     handler.removeCallbacks(retry);
-    handler.postDelayed(retry, 600);
+    long delay = 600;
+    if (voiceButtonStableSince > 0) {
+      long elapsed = android.os.SystemClock.elapsedRealtime() - voiceButtonStableSince;
+      if (elapsed < 350) delay = Math.max(50, 360 - elapsed);
+    }
+    handler.postDelayed(retry, delay);
   }
 
   Runnable retry = () -> voice();
