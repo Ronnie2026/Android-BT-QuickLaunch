@@ -23,6 +23,7 @@ English search terms: second-hand Android phone, spare smartphone, phone reuse, 
 ## 功能
 
 - 支持横竖屏自适应的极简桌面，四个可配置应用位（横屏 4 列、竖屏 2×2 网格），长按可交换位置
+- 内置语音助手：支持 `sherpa-onnx` 离线唤醒词、语音快速启动本机应用、基于火山方舟豆包大模型的云端推理，以及可配置的多路远程 MCP 工具服务器（Streamable HTTP 与 HTTP+SSE）
 - 支持 Bark（iOS 推送）与自定义 Webhook 双通道短信自动转发：通用设置内独立配置与开启／关闭／测试，支持双通道同时启用、基于主键游标去重与本地持久化重试队列
 - 蓝牙按键：双击 1/2/3 打开前三个位置；三键同按清理后台并回到桌面
 - ChatGPT / Gemini 语音启动：检查本地网络与 VPN／代理状态，识别 Clash Meta 应用或原生 mihomo/clash 内核（软路由透明代理），必要时启动 Clash Meta 并复检（不发起外网连通性探测）

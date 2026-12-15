@@ -10,18 +10,40 @@ $version = $manifest.manifest.GetAttribute('versionName', 'http://schemas.androi
 if ($version -notmatch '^\d+\.\d+(\.\d+)?$') { throw 'Invalid application version' }
 $apk = "dist\BT-QuickLaunch-v$version.apk"
 if ($env:CI -and !(Test-Path .keys\btquicklaunch.jks)) { throw 'CI requires the existing signing key; refusing to generate a replacement.' }
-New-Item -ItemType Directory -Force launcher-app\build\classes,launcher-app\build\dex,dist,.keys | Out-Null
+
+$sherpaDir = '.tools\sherpa-onnx'
+$sherpaJar = "$sherpaDir\unpacked\classes.jar"
+$sherpaSo = "$sherpaDir\unpacked\jni\arm64-v8a\libsherpa-onnx-jni.so"
+$kotlinJar = "$sherpaDir\kotlin-stdlib.jar"
+if (!(Test-Path $sherpaJar) -or !(Test-Path $sherpaSo)) {
+  New-Item -ItemType Directory -Force $sherpaDir | Out-Null
+  $aar = "$sherpaDir\sherpa-onnx.aar"
+  Write-Output 'Downloading sherpa-onnx Android AAR...'
+  Invoke-WebRequest -Uri 'https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-static-link-onnxruntime-2.0.4.aar' -OutFile $aar
+  Expand-Archive -Path $aar -DestinationPath "$sherpaDir\unpacked" -Force
+}
+if (!(Test-Path $kotlinJar)) {
+  New-Item -ItemType Directory -Force $sherpaDir | Out-Null
+  Write-Output 'Downloading kotlin-stdlib.jar...'
+  Invoke-WebRequest -Uri 'https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/1.9.24/kotlin-stdlib-1.9.24.jar' -OutFile $kotlinJar
+}
+
+New-Item -ItemType Directory -Force launcher-app\build\classes,launcher-app\build\dex,launcher-app\build\native\lib\arm64-v8a,dist,.keys | Out-Null
 Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'launcher-app\build\classes') -Filter '*.class' -Recurse | ForEach-Object { Remove-Item -LiteralPath $_.FullName }
 $sources=(Get-ChildItem launcher-app\src -Filter '*.java' -Recurse).FullName
-& "$java\javac.exe" -encoding UTF-8 -source 8 -target 8 -cp $android -d launcher-app\build\classes $sources
+$cp = "$android;$sherpaJar;$kotlinJar"
+& "$java\javac.exe" -encoding UTF-8 -source 8 -target 8 -cp $cp -d launcher-app\build\classes $sources
 if($LASTEXITCODE){throw 'Java compilation failed'}
 $classes=(Get-ChildItem launcher-app\build\classes -Filter '*.class' -Recurse).FullName
-& "$java\java.exe" -cp $toolchain.DexJar com.android.tools.r8.D8 --min-api 26 --lib $android --output launcher-app\build\dex $classes
+& "$java\java.exe" -cp $toolchain.DexJar com.android.tools.r8.D8 --min-api 26 --lib $android --output launcher-app\build\dex $classes $sherpaJar $kotlinJar
 if($LASTEXITCODE){throw 'DEX compilation failed'}
 & "$tools\aapt.exe" package -f -M launcher-app\AndroidManifest.xml -S launcher-app\res -A launcher-app\assets -I $android -F launcher-app\build\unsigned.apk
 if($LASTEXITCODE){throw 'Resource packaging failed'}
+Copy-Item $sherpaSo launcher-app\build\native\lib\arm64-v8a\libsherpa-onnx-jni.so -Force
 & "$java\jar.exe" uf launcher-app\build\unsigned.apk -C launcher-app\build\dex classes.dex
 if($LASTEXITCODE){throw 'DEX packaging failed'}
+& "$java\jar.exe" uf launcher-app\build\unsigned.apk -C launcher-app\build\native lib
+if($LASTEXITCODE){throw 'Native library packaging failed'}
 & "$tools\zipalign.exe" -f 4 launcher-app\build\unsigned.apk launcher-app\build\aligned.apk
 if($LASTEXITCODE){throw 'APK alignment failed'}
 if(!(Test-Path .keys\btquicklaunch.jks)){

@@ -27,6 +27,9 @@ All code lives in `launcher-app/src/com/benbenyu/btquicklaunch`.
 | `AppLog` / `HomeApplication` | Daily logs, 14-day cleanup, crash and previous exit reasons |
 | `OfflineVoiceAlerts` | Bounded offline audio queue, connection-event priority, playback timeout and lifecycle cleanup |
 | `AppUpdater` / `UpdateApkProvider` | In-app GitHub Releases update check, APK download verification, and scoped `content://` installer bridge |
+| `VoiceAssistantService` / `WakeWordEngine` | Android 11 microphone foreground service, offline `sherpa-onnx` wake-word spotting, `SpeechRecognizer` ASR, and `TextToSpeech` playback |
+| `ArkAgentClient` / `McpClient` / `LocalAgentTools` | Volcano Engine Ark (Doubao) Chat Completions agent loop, Streamable HTTP & HTTP+SSE MCP client, and fast local app-launch/device tools |
+| `VoiceAssistantConfig` / `VoiceOverlayPanel` / `VoiceAssistantSettingsUi` | Voice assistant & MCP server configuration, floating/desktop status card, and settings UI |
 | `DeviceConfig` | Device-specific constants (keyboard address) |
 
 `phone-config/92-btquicklaunch.sh` is a Magisk `service.d` script that restores the default home, battery whitelist and accessibility service at boot.

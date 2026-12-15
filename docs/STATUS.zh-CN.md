@@ -4,6 +4,12 @@
 
 版本 1.8.8，包名 `com.benbenyu.btquicklaunch`。目标设备：一加 7T（Android 11、Magisk）。
 
+## 未发布改动（语音助手与 MCP）
+- **内置语音助手（`VoiceAssistantService`、`WakeWordEngine`、`VoiceOverlayPanel`）**：新增适配 Android 11 `microphone` 前台服务的语音助手链路，集成离线 `sherpa-onnx` 唤醒词引擎（支持应用内一键下载约 14 MB 中文 Zipformer 模型与自定义 `keywords.txt`）、系统 `SpeechRecognizer` 识别、`TextToSpeech` 语音播报，以及悬浮／桌面简洁状态卡片。
+- **语音启动本机应用（`LocalAgentTools`）**：支持端侧毫秒级直达指令（打开桌面应用位或本机已安装应用、清理后台、回到桌面），完整复用 `MainActivity` 代理检查与 `ButtonService` 自动语音入口；同时也作为本地 Tool 暴露给云端 Agent。
+- **火山方舟豆包 Agent 与 MCP（`ArkAgentClient`、`McpClient`、`VoiceAssistantSettingsUi`）**：实现基于火山方舟豆包（OpenAI 兼容 Tool Calling 协议）的多轮推理调度引擎，支持配置多个远程 MCP Server（兼容 Streamable HTTP 与 Legacy HTTP+SSE 的 `initialize`、`tools/list`、`tools/call`）与连通性测试，并纳入 `ConfigBackup` 备份校验。
+- **验证情况**：已完成带 `libsherpa-onnx-jni.so` 的 `dist/BT-QuickLaunch-v1.8.8.apk` 打包签名，并通过本地 JVM 测试（`VoiceAssistantChecks`、`SmsBarkChecks`）；Android 11 真机唤醒与云端联调待部署实机验证。
+
 ## v1.8.8 更新说明
 - 适配新版 ChatGPT 首页（基于 `com.openai.chatgpt` `1.2026.321` 实机无障碍树分析）：移除旧版 `https://chatgpt.com/voice` 深层链接与 `开始语音对话` 触发规则；改为启动 ChatGPT 后，在未选中时自动点击底部中间 `dot` 标签，待右上角 `通话`（`Call`）按钮位置稳定 350 ms 后点击进入通话，并在接通后自动开启免提（支持 ChatGPT 应用内 DOT 通话界面的 `更改音频输出` / `扬声器` / `免提`，以及系统通话界面离开 `正在呼叫…` 后的 `免提`）。
 - 改进 `ProxyGuard` 节点区域校验：优先通过 `su -M` 直接读取 Clash Meta 本地的 `service.xml` 与 `profiles` 数据库（附 3 秒内存缓存），并将 Clash 拉起复检间隔缩短至 600 ms、优化 `ButtonService` 稳定等待调度；同时在 `ProxyGuard.ensureBatteryWhitelist()` 与 `phone-config/92-btquicklaunch.sh` 中将 `com.github.metacubex.clash.meta` 加入电池优化白名单。

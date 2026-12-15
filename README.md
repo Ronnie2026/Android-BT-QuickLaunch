@@ -23,6 +23,7 @@ The phone runs this launcher as its default home screen. A paired Bluetooth keyp
 ## Features
 
 - Adaptive landscape and portrait home screen with four configurable app slots (4-column row in landscape, 2×2 grid in portrait); long-press to swap slots
+- Built-in voice assistant with offline `sherpa-onnx` wake-word detection, instant voice app launching, Volcano Engine Ark (Doubao) cloud reasoning, and configurable remote MCP servers (Streamable HTTP & HTTP+SSE)
 - Dual-channel SMS forwarding (Bark for iOS push + custom Webhook): independent enable/disable/test controls in General Settings, simultaneous delivery, `_id`-based deduplication, and persistent retry queue with wake-lock protection
 - Bluetooth keypad shortcuts: double-press key 1/2/3 to open the first three slots; press all three keys to clear background apps and return home
 - ChatGPT / Gemini voice launch with local network and VPN/proxy checks; recognizes the Clash Meta app or a native mihomo/clash core (soft-router transparent proxy), starts Clash Meta when needed and re-checks (no external connectivity probes)

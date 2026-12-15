@@ -4,6 +4,12 @@
 
 Version 1.8.8, package `com.benbenyu.btquicklaunch`. Target device: OnePlus 7T (Android 11, Magisk).
 
+## Unreleased (Voice Assistant & MCP)
+- **Built-in Voice Assistant (`VoiceAssistantService`, `WakeWordEngine`, `VoiceOverlayPanel`)**: Added an Android 11 `microphone` foreground service integrating offline `sherpa-onnx` keyword spotting (with one-tap ~14 MB Chinese Zipformer KWS model download and customizable `keywords.txt`), system `SpeechRecognizer` ASR, `TextToSpeech` voice feedback, and a floating/desktop status card.
+- **Instant Local App Launch (`LocalAgentTools`)**: Added deterministic offline intent matching for launching configured desktop apps, installed apps, clearing background processes, or returning home, reusing `MainActivity` proxy checks and `ButtonService` auto-voice entry.
+- **Volcano Engine Ark (Doubao) & MCP (`ArkAgentClient`, `McpClient`, `VoiceAssistantSettingsUi`)**: Implemented an OpenAI-compatible Function Calling agent loop targeting Volcano Engine Ark, a lightweight Java MCP client supporting Streamable HTTP and Legacy HTTP+SSE (`initialize`, `tools/list`, `tools/call`), and Settings UI + `ConfigBackup` support for managing multiple MCP servers.
+- **Verification**: Built and signed `dist/BT-QuickLaunch-v1.8.8.apk` with `sherpa-onnx` native library (`libsherpa-onnx-jni.so`), and passed local JVM checks (`VoiceAssistantChecks`, `SmsBarkChecks`); on-device Android 11 wake-word and live Ark/MCP tests are pending device deployment.
+
 ## v1.8.8 update
 - Updated ChatGPT automatic voice entry for the redesigned ChatGPT home screen (verified against `com.openai.chatgpt` `1.2026.321` UI hierarchy): removed the legacy `https://chatgpt.com/voice` deep link and `开始语音对话` trigger, and updated `ButtonService` to tap the middle `dot` tab when unselected, wait for the top-right `通话` (`Call`) button bounds to stabilize, tap it, and then enable speakerphone once the call is active (`更改音频输出` / `扬声器` / `免提` inside ChatGPT's DOT call screen, or `免提` in `com.oneplus.dialer` after leaving `正在呼叫…`).
 - Updated `ProxyGuard` to read Clash Meta's active node region locally via `su -M` (`service.xml` + `profiles` DB with 3 s in-memory cache), tightened auto-start polling to 600 ms and voice stability retry scheduling, and added `com.github.metacubex.clash.meta` to the battery optimization whitelist (`ProxyGuard.ensureBatteryWhitelist()` + `phone-config/92-btquicklaunch.sh`).

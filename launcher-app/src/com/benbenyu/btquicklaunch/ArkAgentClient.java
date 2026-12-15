@@ -1,0 +1,221 @@
+package com.benbenyu.btquicklaunch;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/**
+ * Cloud inference agent powered by Volcano Engine Ark (Doubao) Chat Completions API with local
+ * launcher tools and remote MCP tool execution.
+ */
+final class ArkAgentClient {
+  private static final int MAX_TOOL_ROUNDS = 6;
+  private static final int CONNECT_TIMEOUT_MS = 10000;
+  private static final int READ_TIMEOUT_MS = 45000;
+
+  interface Listener {
+    void onStatus(String statusText);
+
+    void onToolCall(String toolDisplayName);
+  }
+
+  private static final class RemoteToolBinding {
+    final VoiceAssistantConfig.McpServerConfig server;
+    final String originalToolName;
+
+    RemoteToolBinding(VoiceAssistantConfig.McpServerConfig server, String originalToolName) {
+      this.server = server;
+      this.originalToolName = originalToolName;
+    }
+  }
+
+  static String runTurn(
+      Context c, SharedPreferences p, String userText, Listener listener) throws Exception {
+    String apiKey = VoiceAssistantConfig.getArkApiKey(p);
+    if (apiKey.isEmpty()) {
+      throw new IllegalStateException("请先在设置中配置火山方舟 API Key");
+    }
+    String endpoint = VoiceAssistantConfig.getArkEndpoint(p);
+    String model = VoiceAssistantConfig.getArkModel(p);
+    String systemPrompt = VoiceAssistantConfig.getSystemPrompt(p);
+
+    if (VoiceAssistantConfig.useProxyGuard(p)) {
+      ProxyGuard.Status net = ProxyGuard.check(c);
+      if (!net.ready()) {
+        throw new IllegalStateException("网络或代理未就绪（" + net.summary() + "）");
+      }
+    }
+
+    if (listener != null) listener.onStatus("正在加载工具与思考…");
+
+    JSONArray tools = LocalAgentTools.buildToolDefinitions();
+    Map<String, RemoteToolBinding> remoteTools = new HashMap<>();
+    List<VoiceAssistantConfig.McpServerConfig> servers = VoiceAssistantConfig.getMcpServers(p);
+    int serverIdx = 0;
+    for (VoiceAssistantConfig.McpServerConfig srv : servers) {
+      serverIdx++;
+      if (!srv.enabled) continue;
+      try {
+        List<McpClient.McpTool> mcpTools = McpClient.listTools(srv);
+        for (McpClient.McpTool mt : mcpTools) {
+          String safeName = sanitizeToolName(mt.name, serverIdx, remoteTools);
+          remoteTools.put(safeName, new RemoteToolBinding(srv, mt.name));
+
+          JSONObject fn = new JSONObject();
+          fn.put("name", safeName);
+          String prefix = (srv.name != null && !srv.name.isEmpty()) ? "[" + srv.name + "] " : "";
+          fn.put("description", prefix + mt.description);
+          JSONObject schema = mt.inputSchema;
+          if (schema == null || !schema.has("type")) {
+            schema = new JSONObject().put("type", "object").put("properties", new JSONObject());
+          }
+          fn.put("parameters", schema);
+
+          JSONObject toolObj = new JSONObject();
+          toolObj.put("type", "function");
+          toolObj.put("function", fn);
+          tools.put(toolObj);
+        }
+      } catch (Exception e) {
+        AppLog.write("MCP_LIST_ERR server=" + srv.url + " err=" + e.getMessage(), e);
+      }
+    }
+
+    JSONArray messages = new JSONArray();
+    messages.put(new JSONObject().put("role", "system").put("content", systemPrompt));
+    messages.put(new JSONObject().put("role", "user").put("content", userText));
+
+    for (int round = 0; round < MAX_TOOL_ROUNDS; round++) {
+      if (listener != null) {
+        listener.onStatus(round == 0 ? "豆包思考中…" : "整理工具结果并继续推理…");
+      }
+      JSONObject body = new JSONObject();
+      body.put("model", model);
+      body.put("messages", messages);
+      if (tools.length() > 0) {
+        body.put("tools", tools);
+        body.put("tool_choice", "auto");
+      }
+
+      JSONObject resp = postChatCompletions(endpoint, apiKey, body);
+      JSONArray choices = resp.optJSONArray("choices");
+      if (choices == null || choices.length() == 0) {
+        throw new IOException("火山方舟返回空 choices: " + resp);
+      }
+      JSONObject message = choices.getJSONObject(0).getJSONObject("message");
+      messages.put(message);
+
+      JSONArray toolCalls = message.optJSONArray("tool_calls");
+      if (toolCalls == null || toolCalls.length() == 0) {
+        String content = message.optString("content", "").trim();
+        return content.isEmpty() ? "已完成操作" : content;
+      }
+
+      for (int i = 0; i < toolCalls.length(); i++) {
+        JSONObject tc = toolCalls.getJSONObject(i);
+        String callId = tc.optString("id", "call_" + round + "_" + i);
+        JSONObject fn = tc.optJSONObject("function");
+        String fnName = fn == null ? "" : fn.optString("name", "");
+        String argStr = fn == null ? "{}" : fn.optString("arguments", "{}");
+        JSONObject args;
+        try {
+          args = argStr.trim().isEmpty() ? new JSONObject() : new JSONObject(argStr);
+        } catch (Exception ignored) {
+          args = new JSONObject();
+        }
+
+        String result;
+        if (LocalAgentTools.isLocalTool(fnName)) {
+          if (listener != null) listener.onToolCall("本机: " + fnName);
+          result = LocalAgentTools.executeTool(c, fnName, args);
+        } else if (remoteTools.containsKey(fnName)) {
+          RemoteToolBinding binding = remoteTools.get(fnName);
+          String srvLabel =
+              (binding.server.name != null && !binding.server.name.isEmpty())
+                  ? binding.server.name
+                  : "MCP";
+          if (listener != null) listener.onToolCall(srvLabel + ": " + binding.originalToolName);
+          try {
+            result = McpClient.callTool(binding.server, binding.originalToolName, args);
+          } catch (Exception e) {
+            result = "MCP 工具调用失败: " + e.getMessage();
+          }
+        } else {
+          result = "未找到工具: " + fnName;
+        }
+
+        JSONObject toolMsg = new JSONObject();
+        toolMsg.put("role", "tool");
+        toolMsg.put("tool_call_id", callId);
+        toolMsg.put("content", result == null ? "" : result);
+        messages.put(toolMsg);
+      }
+    }
+    return "工具调用轮次已达上限，请简化指令后再试。";
+  }
+
+  private static String sanitizeToolName(
+      String original, int serverIdx, Map<String, RemoteToolBinding> existing) {
+    String clean = original.replaceAll("[^A-Za-z0-9_-]", "_");
+    if (clean.isEmpty()) clean = "tool";
+    if (!existing.containsKey(clean) && !LocalAgentTools.isLocalTool(clean)) {
+      return clean.length() <= 64 ? clean : clean.substring(0, 64);
+    }
+    String prefixed = "mcp" + serverIdx + "_" + clean;
+    if (prefixed.length() > 64) prefixed = prefixed.substring(0, 64);
+    int n = 2;
+    String candidate = prefixed;
+    while (existing.containsKey(candidate) || LocalAgentTools.isLocalTool(candidate)) {
+      String suffix = "_" + n++;
+      int maxBase = Math.max(1, 64 - suffix.length());
+      candidate = prefixed.substring(0, Math.min(prefixed.length(), maxBase)) + suffix;
+    }
+    return candidate;
+  }
+
+  private static JSONObject postChatCompletions(String endpoint, String apiKey, JSONObject body)
+      throws Exception {
+    HttpURLConnection conn = (HttpURLConnection) new URL(endpoint).openConnection();
+    conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+    conn.setReadTimeout(READ_TIMEOUT_MS);
+    conn.setRequestMethod("POST");
+    conn.setDoOutput(true);
+    conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+    conn.setRequestProperty("Authorization", "Bearer " + apiKey);
+    try (OutputStream os = conn.getOutputStream()) {
+      os.write(body.toString().getBytes(StandardCharsets.UTF_8));
+    }
+    int code = conn.getResponseCode();
+    if (code < 200 || code >= 300) {
+      String err = readStream(conn.getErrorStream());
+      conn.disconnect();
+      throw new IOException("火山方舟 API 错误 (" + code + "): " + err);
+    }
+    String respText = readStream(conn.getInputStream());
+    conn.disconnect();
+    return new JSONObject(respText);
+  }
+
+  private static String readStream(InputStream in) throws IOException {
+    if (in == null) return "";
+    try (BufferedReader br = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
+      StringBuilder sb = new StringBuilder();
+      char[] buf = new char[2048];
+      int n;
+      while ((n = br.read(buf)) != -1) sb.append(buf, 0, n);
+      return sb.toString();
+    }
+  }
+}

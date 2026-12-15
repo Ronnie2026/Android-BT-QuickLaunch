@@ -285,6 +285,9 @@ public class MainActivity extends Activity {
     getWindow().getDecorView().setSystemUiVisibility(5894);
     updateKeepScreenOn();
     applyBrightness();
+    if (VoiceAssistantConfig.isEnabled(p)) {
+      VoiceAssistantService.syncServiceState(this);
+    }
   }
 
   protected void onPause() {
@@ -350,8 +353,12 @@ public class MainActivity extends Activity {
     updateKeepScreenOn();
     if (b == null && p.getBoolean("disable_ime", true)) ImeGuard.apply(this, p, true, false);
     draw();
-    if (getIntent().hasExtra("button_action")) button(getIntent());
-    else if (b == null) {
+    registerVoiceStateReceiver();
+    if (getIntent().hasExtra("button_action")
+        || getIntent().hasExtra(LocalAgentTools.EXTRA_VOICE_SLOT)
+        || getIntent().hasExtra(LocalAgentTools.EXTRA_VOICE_PKG)) {
+      button(getIntent());
+    } else if (b == null) {
       ensureProxyOnStart();
       ensurePhoneStatePermission();
     }
@@ -642,12 +649,28 @@ public class MainActivity extends Activity {
   protected void onNewIntent(Intent in) {
     super.onNewIntent(in);
     setIntent(in);
-    if (in.hasExtra("button_action")) button(in);
+    if (in.hasExtra("button_action")
+        || in.hasExtra(LocalAgentTools.EXTRA_VOICE_SLOT)
+        || in.hasExtra(LocalAgentTools.EXTRA_VOICE_PKG)) button(in);
     else cancelLaunch();
   }
 
   void button(Intent in) {
     cancelLaunch();
+    if (in.hasExtra(LocalAgentTools.EXTRA_VOICE_SLOT)) {
+      int slot = in.getIntExtra(LocalAgentTools.EXTRA_VOICE_SLOT, -1);
+      in.removeExtra(LocalAgentTools.EXTRA_VOICE_SLOT);
+      if (slot >= 0 && slot < 4) launch(slot);
+      return;
+    }
+    if (in.hasExtra(LocalAgentTools.EXTRA_VOICE_PKG)) {
+      String pkg = in.getStringExtra(LocalAgentTools.EXTRA_VOICE_PKG);
+      boolean autoSpeak = in.getBooleanExtra(LocalAgentTools.EXTRA_VOICE_AUTO_SPEAK, false);
+      in.removeExtra(LocalAgentTools.EXTRA_VOICE_PKG);
+      in.removeExtra(LocalAgentTools.EXTRA_VOICE_AUTO_SPEAK);
+      if (pkg != null && !pkg.isEmpty()) open(pkg, autoSpeak);
+      return;
+    }
     int n = in.getIntExtra("button_action", -1);
     in.removeExtra("button_action");
     if (n == 3) clean();
@@ -881,6 +904,7 @@ public class MainActivity extends Activity {
     updateBluetooth();
     updateAccessibilityBadge();
     View idleShade=new View(this);idleShade.setBackgroundColor(Color.BLACK);idleShade.setAlpha(0f);idleShade.setClickable(false);root.addView(idleShade,new FrameLayout.LayoutParams(-1,-1));if(idlePower==null)idlePower=new IdlePower(this);idlePower.attach(idleShade);
+    attachDesktopVoiceCard(root);
     gear.setOnClickListener(v -> showGearMenu());
     if (desktopVisible) { statusHandler.removeCallbacks(statusTick); statusHandler.post(statusTick); }
     if (p.getBoolean("paper_theme", false)) {
@@ -993,9 +1017,9 @@ public class MainActivity extends Activity {
     card.setBackground(IosUi.roundRect(IosUi.cardColor(paper), 14, this));
     card.setMinimumWidth(dp(240));
 
-    String[] labels = {"系统经典桌面", "应用设置"};
-    int[] icons = {3, 2};
-    Runnable[] actions = {this::openClassicHome, this::settingsPanel};
+    String[] labels = {"语音助手", "系统经典桌面", "应用设置"};
+    int[] icons = {6, 3, 2};
+    Runnable[] actions = {() -> VoiceAssistantService.triggerListening(this), this::openClassicHome, this::settingsPanel};
     for (int i = 0; i < labels.length; i++) {
       if (i > 0) {
         View div = new View(this);
@@ -1550,6 +1574,26 @@ public class MainActivity extends Activity {
         IosUi.footer(
             this,
             "默认保护 ChatGPT / Grok / Gemini：先确认 Clash VPN 运行，再探测外网连通性与出口 IP 是否在安全节点范围内（默认日本 JP），异常时拦截进入并提示切换节点。",
+            paper));
+
+    body.addView(IosUi.header(this, "语音助手与 MCP", paper));
+    LinearLayout vaCard = IosUi.card(this, paper);
+    String vaSummary = VoiceAssistantConfig.isEnabled(p)
+        ? (WakeWordEngine.isModelReady(this) ? "已开启 · 唤醒词就绪" : "已开启 · 快捷触发")
+        : "未开启";
+    vaCard.addView(
+        IosUi.disclosureRow(
+            this,
+            "豆包语音助手与 MCP 工具",
+            vaSummary,
+            paper,
+            false,
+            () -> VoiceAssistantSettingsUi.show(this, p, paper)));
+    body.addView(vaCard);
+    body.addView(
+        IosUi.footer(
+            this,
+            "支持离线唤醒词、语音启动本机应用，以及基于火山方舟豆包与远程 MCP Server 的 Agent 工具调用。",
             paper));
 
     body.addView(IosUi.header(this, "短信转发", paper));
@@ -2314,6 +2358,7 @@ public class MainActivity extends Activity {
     if (memoryIndicator != null) memoryIndicator.stop();
     if (powerIndicator != null) powerIndicator.stop();
     stopTonePreview();
+    unregisterVoiceStateReceiver();
     cancelLaunch();
     uiHandler.removeCallbacksAndMessages(null);
     networkWorker.shutdownNow();
@@ -2928,5 +2973,84 @@ public class MainActivity extends Activity {
           adapter.notifyDataSetChanged();
           draw();
         });
+  }
+
+  private LinearLayout desktopVoiceCard;
+  private TextView desktopVoiceStatus;
+  private TextView desktopVoiceBody;
+  private BroadcastReceiver voiceStateReceiver;
+  private boolean voiceReceiverRegistered = false;
+
+  void attachDesktopVoiceCard(FrameLayout root) {
+    boolean paper = lightPaper();
+    desktopVoiceCard = new LinearLayout(this);
+    desktopVoiceCard.setOrientation(LinearLayout.VERTICAL);
+    desktopVoiceCard.setPadding(dp(14), dp(12), dp(14), dp(12));
+    desktopVoiceCard.setBackground(IosUi.roundRect(paper ? 0xF2FFFFFF : 0xEB1C1C1E, 16, this));
+    desktopVoiceCard.setVisibility(View.GONE);
+
+    desktopVoiceStatus = new TextView(this);
+    desktopVoiceStatus.setTextSize(13);
+    desktopVoiceStatus.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+    desktopVoiceStatus.setTextColor(IosUi.accent(paper));
+    desktopVoiceCard.addView(desktopVoiceStatus);
+
+    desktopVoiceBody = new TextView(this);
+    desktopVoiceBody.setTextSize(14);
+    desktopVoiceBody.setTextColor(IosUi.textPrimary(paper));
+    desktopVoiceBody.setPadding(0, dp(4), 0, 0);
+    desktopVoiceBody.setMaxLines(6);
+    desktopVoiceCard.addView(desktopVoiceBody);
+
+    FrameLayout.LayoutParams vp = new FrameLayout.LayoutParams(dp(340), -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+    vp.topMargin = dp(48);
+    root.addView(desktopVoiceCard, vp);
+  }
+
+  void registerVoiceStateReceiver() {
+    if (voiceReceiverRegistered) return;
+    voiceStateReceiver =
+        new BroadcastReceiver() {
+          @Override
+          public void onReceive(Context c, Intent in) {
+            if (desktopVoiceCard == null) return;
+            boolean show =
+                in.getBooleanExtra(VoiceAssistantService.EXTRA_VISIBLE, false)
+                    && (!VoiceOverlayPanel.canDrawOverlays(MainActivity.this)
+                        || !VoiceAssistantConfig.isOverlayEnabled(p));
+            if (!show) {
+              desktopVoiceCard.setVisibility(View.GONE);
+              return;
+            }
+            desktopVoiceCard.setVisibility(View.VISIBLE);
+            String st = in.getStringExtra(VoiceAssistantService.EXTRA_STATUS);
+            String usr = in.getStringExtra(VoiceAssistantService.EXTRA_USER_TEXT);
+            String tool = in.getStringExtra(VoiceAssistantService.EXTRA_TOOL_TEXT);
+            String rep = in.getStringExtra(VoiceAssistantService.EXTRA_REPLY_TEXT);
+            desktopVoiceStatus.setText(st == null ? "" : st);
+            StringBuilder sb = new StringBuilder();
+            if (usr != null && !usr.isEmpty()) sb.append("你：").append(usr);
+            if (tool != null && !tool.isEmpty()) {
+              if (sb.length() > 0) sb.append('\n');
+              sb.append("工具：").append(tool);
+            }
+            if (rep != null && !rep.isEmpty()) {
+              if (sb.length() > 0) sb.append('\n');
+              sb.append(rep);
+            }
+            desktopVoiceBody.setText(sb.toString());
+          }
+        };
+    registerReceiver(voiceStateReceiver, new IntentFilter(VoiceAssistantService.BROADCAST_STATE));
+    voiceReceiverRegistered = true;
+  }
+
+  void unregisterVoiceStateReceiver() {
+    if (!voiceReceiverRegistered || voiceStateReceiver == null) return;
+    try {
+      unregisterReceiver(voiceStateReceiver);
+    } catch (Exception ignored) {
+    }
+    voiceReceiverRegistered = false;
   }
 }
