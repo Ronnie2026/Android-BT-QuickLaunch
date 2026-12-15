@@ -29,7 +29,7 @@
 | `AppUpdater`／`UpdateApkProvider` | 应用内 GitHub Releases 检查更新、APK 校验下载与受限 `content://` 安装桥接 |
 | `VoiceAssistantService`／`WakeWordEngine`／`OfflineAsrEngine`／`OfflineTtsEngine`／`BundledVoiceAssets` | Android 11 麦克风前台服务、APK 内置自动释放的离线 `sherpa-onnx` 唤醒词、Paraformer 语音识别与 VITS 语音播报 |
 | `ArkAgentClient`／`McpClient`／`LocalAgentTools` | 火山方舟豆包推理 Agent 循环、Streamable HTTP 与 HTTP+SSE MCP 客户端，以及本机应用启动与设备状态快捷工具 |
-| `VoiceAssistantConfig`／`VoiceOverlayPanel`／`VoiceAssistantSettingsUi` | 语音助手与 MCP 配置模型、悬浮／桌面状态卡片及设置管理界面 |
+| `VoiceAssistantConfig`／`VoiceOverlayPanel`／`VoiceAssistantSettingsUi`／`SiriTonePlayer` | 语音助手与 MCP 配置模型、Siri 边缘流光跑马灯与状态卡片、iPhone 风格双音提示音及设置管理界面 |
 | `DeviceConfig` | 设备专属常量，如键盘地址 |
 
 `phone-config/92-btquicklaunch.sh` 是 Magisk `service.d` 脚本，开机恢复默认桌面、电池白名单和无障碍服务。

@@ -29,7 +29,7 @@ All code lives in `launcher-app/src/com/benbenyu/btquicklaunch`.
 | `AppUpdater` / `UpdateApkProvider` | In-app GitHub Releases update check, APK download verification, and scoped `content://` installer bridge |
 | `VoiceAssistantService` / `WakeWordEngine` / `OfflineAsrEngine` / `OfflineTtsEngine` / `BundledVoiceAssets` | Android 11 microphone foreground service, bundled & offline `sherpa-onnx` wake-word spotting, Paraformer ASR, and VITS TTS playback |
 | `ArkAgentClient` / `McpClient` / `LocalAgentTools` | Volcano Engine Ark (Doubao) Chat Completions agent loop, Streamable HTTP & HTTP+SSE MCP client, and fast local app-launch/device tools |
-| `VoiceAssistantConfig` / `VoiceOverlayPanel` / `VoiceAssistantSettingsUi` | Voice assistant & MCP server configuration, floating/desktop status card, and settings UI |
+| `VoiceAssistantConfig` / `VoiceOverlayPanel` / `VoiceAssistantSettingsUi` / `SiriTonePlayer` | Voice assistant & MCP server configuration, floating/desktop status card with Siri edge-glow marquee, iOS-style chimes, and settings UI |
 | `DeviceConfig` | Device-specific constants (keyboard address) |
 
 `phone-config/92-btquicklaunch.sh` is a Magisk `service.d` script that restores the default home, battery whitelist and accessibility service at boot.

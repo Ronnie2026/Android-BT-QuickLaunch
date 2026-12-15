@@ -15,7 +15,6 @@ import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioRecord;
 import android.media.MediaRecorder;
-import android.media.ToneGenerator;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -454,6 +453,7 @@ public class VoiceAssistantService extends Service {
         "ASR_CAPTURE bytes=" + bytes.length + " maxRms=" + (int) maxRms + " floor=" + (int) noiseFloor,
         null);
     if (maxRms < 30.0 || bytes.length < 3200) {
+      SiriTonePlayer.playErrorChime();
       main.post(
           () -> {
             publishState(true, "未检测到说话", "", "", "请靠近麦克风再试一次");
@@ -461,6 +461,7 @@ public class VoiceAssistantService extends Service {
           });
       return;
     }
+    SiriTonePlayer.playCaptureDoneChime();
     main.post(() -> publishState(true, "离线识别中…", "", "", ""));
     agentPool.execute(
         () -> {
@@ -607,12 +608,7 @@ public class VoiceAssistantService extends Service {
   }
 
   private void playWakeBeep() {
-    try {
-      ToneGenerator tg = new ToneGenerator(AudioManager.STREAM_NOTIFICATION, 75);
-      tg.startTone(ToneGenerator.TONE_PROP_ACK, 120);
-      main.postDelayed(tg::release, 220);
-    } catch (Throwable ignored) {
-    }
+    SiriTonePlayer.playWakeChime();
   }
 
   private void scheduleAutoHide(long delayMs) {
