@@ -183,6 +183,16 @@ final class VoiceAssistantSettingsUi {
             false,
             () -> downloadKwsModel(activity, p, paper, body, parentDialog)));
     kwsCard.addView(IosUi.divider(activity, paper));
+    boolean asrReady = OfflineAsrEngine.isModelReady(activity);
+    kwsCard.addView(
+        IosUi.disclosureRow(
+            activity,
+            "离线语音识别模型",
+            asrReady ? "已就绪" : "未下载 (~74MB)",
+            paper,
+            false,
+            () -> downloadAsrModel(activity, p, paper, body, parentDialog)));
+    kwsCard.addView(IosUi.divider(activity, paper));
     kwsCard.addView(
         IosUi.disclosureRow(
             activity,
@@ -503,6 +513,46 @@ final class VoiceAssistantSettingsUi {
               }
             },
             "mcp-test")
+        .start();
+  }
+
+  private static void downloadAsrModel(
+      final Activity activity,
+      final SharedPreferences p,
+      final boolean paper,
+      final LinearLayout body,
+      final Dialog parentDialog) {
+    final AlertDialog progress =
+        new AlertDialog.Builder(activity)
+            .setTitle("下载离线语音识别模型")
+            .setMessage("准备下载…")
+            .setCancelable(false)
+            .create();
+    progress.show();
+    new Thread(
+            () -> {
+              try {
+                OfflineAsrEngine.downloadAndInstallModel(
+                    activity, status -> MAIN.post(() -> progress.setMessage(status)));
+                MAIN.post(
+                    () -> {
+                      progress.dismiss();
+                      Toast.makeText(activity, "离线语音识别模型已就绪", Toast.LENGTH_SHORT).show();
+                      renderContent(activity, p, paper, body, parentDialog);
+                    });
+              } catch (Exception e) {
+                MAIN.post(
+                    () -> {
+                      progress.dismiss();
+                      new AlertDialog.Builder(activity)
+                          .setTitle("模型下载失败")
+                          .setMessage(e.getMessage())
+                          .setPositiveButton("确定", null)
+                          .show();
+                    });
+              }
+            },
+            "asr-download")
         .start();
   }
 

@@ -27,7 +27,7 @@
 | `AppLog`／`HomeApplication` | 每日日志、14 天清理、崩溃与上次退出原因 |
 | `OfflineVoiceAlerts` | 有上限的离线音频队列、连接事件优先、播放超时和生命周期清理 |
 | `AppUpdater`／`UpdateApkProvider` | 应用内 GitHub Releases 检查更新、APK 校验下载与受限 `content://` 安装桥接 |
-| `VoiceAssistantService`／`WakeWordEngine` | Android 11 麦克风前台服务、离线 `sherpa-onnx` 唤醒词检测、`SpeechRecognizer` 识别与 `TextToSpeech` 语音播报 |
+| `VoiceAssistantService`／`WakeWordEngine`／`OfflineAsrEngine` | Android 11 麦克风前台服务、离线 `sherpa-onnx` 唤醒词检测与 Paraformer 离线语音识别、系统 `SpeechRecognizer` 兜底及 `TextToSpeech` 播报 |
 | `ArkAgentClient`／`McpClient`／`LocalAgentTools` | 火山方舟豆包推理 Agent 循环、Streamable HTTP 与 HTTP+SSE MCP 客户端，以及本机应用启动与设备状态快捷工具 |
 | `VoiceAssistantConfig`／`VoiceOverlayPanel`／`VoiceAssistantSettingsUi` | 语音助手与 MCP 配置模型、悬浮／桌面状态卡片及设置管理界面 |
 | `DeviceConfig` | 设备专属常量，如键盘地址 |

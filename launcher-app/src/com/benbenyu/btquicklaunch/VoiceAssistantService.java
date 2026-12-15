@@ -56,6 +56,7 @@ public class VoiceAssistantService extends Service {
   private final Handler main = new Handler(Looper.getMainLooper());
   private final ExecutorService agentPool = Executors.newSingleThreadExecutor();
   private final WakeWordEngine kws = new WakeWordEngine();
+  private final OfflineAsrEngine offlineAsr = new OfflineAsrEngine();
 
   private SharedPreferences prefs;
   private VoiceOverlayPanel overlay;
@@ -163,6 +164,7 @@ public class VoiceAssistantService extends Service {
     super.onDestroy();
     main.removeCallbacks(autoHideTask);
     stopKwsLoop();
+    offlineAsr.release();
     if (overlay != null) overlay.hide();
     if (recognizer != null) {
       try {
@@ -390,9 +392,18 @@ public class VoiceAssistantService extends Service {
   }
 
   private void beginSpeechRecognition() {
+    if (OfflineAsrEngine.isModelReady(this)) {
+      agentPool.execute(this::recordAndRecognizeOffline);
+      return;
+    }
     if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-      publishState(true, "系统不支持语音识别", "", "", "当前系统未安装语音识别服务，请使用文字测试或安装系统语音服务");
-      scheduleAutoHide(4000);
+      publishState(
+          true,
+          "未安装语音识别引擎",
+          "",
+          "",
+          "当前系统无内置语音识别服务，请在「设置 -> 语音助手与 MCP」下载离线语音识别模型 (~74MB)");
+      scheduleAutoHide(5000);
       return;
     }
     if (recognizer != null) {
@@ -463,6 +474,125 @@ public class VoiceAssistantService extends Service {
     in.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
     in.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
     recognizer.startListening(in);
+  }
+
+  private void recordAndRecognizeOffline() {
+    if (!offlineAsr.ensureInit(this)) {
+      main.post(
+          () -> {
+            publishState(true, "识别引擎初始化失败", "", "", "请检查离线识别模型文件是否完整");
+            scheduleAutoHide(3500);
+          });
+      return;
+    }
+
+    int sampleRate = 16000;
+    int minBuf =
+        AudioRecord.getMinBufferSize(
+            sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+    int bufSize = Math.max(minBuf, sampleRate / 5 * 2);
+    short[] chunk = new short[1600]; // 100ms
+
+    java.io.ByteArrayOutputStream pcmOut = new java.io.ByteArrayOutputStream();
+    AudioRecord recorder = null;
+    try {
+      recorder =
+          new AudioRecord(
+              MediaRecorder.AudioSource.VOICE_RECOGNITION,
+              sampleRate,
+              AudioFormat.CHANNEL_IN_MONO,
+              AudioFormat.ENCODING_PCM_16BIT,
+              bufSize);
+      if (recorder.getState() != AudioRecord.STATE_INITIALIZED) {
+        main.post(
+            () -> {
+              publishState(true, "麦克风打开失败", "", "", "请检查录音权限或占用情况");
+              scheduleAutoHide(3000);
+            });
+        return;
+      }
+      recorder.startRecording();
+      main.post(() -> publishState(true, "请说话…（离线识别）", "", "", ""));
+
+      boolean speechStarted = false;
+      int silentChunks = 0;
+      int totalChunks = 0;
+      double noiseFloor = 300.0;
+
+      while (totalChunks < 100) { // max 10 seconds
+        int read = recorder.read(chunk, 0, chunk.length);
+        if (read <= 0) continue;
+        totalChunks++;
+
+        double sumSq = 0;
+        for (int i = 0; i < read; i++) {
+          sumSq += chunk[i] * (double) chunk[i];
+          pcmOut.write(chunk[i] & 0xff);
+          pcmOut.write((chunk[i] >> 8) & 0xff);
+        }
+        double rms = Math.sqrt(sumSq / read);
+        if (!speechStarted && totalChunks <= 4) {
+          noiseFloor = Math.max(200.0, Math.min(1800.0, (noiseFloor + rms) * 0.55));
+        }
+        double threshold = Math.max(450.0, noiseFloor * 2.2);
+
+        if (rms >= threshold) {
+          speechStarted = true;
+          silentChunks = 0;
+        } else if (speechStarted) {
+          silentChunks++;
+          if (silentChunks >= 11) break; // ~1.1s silence after speech
+        } else if (totalChunks >= 45) { // ~4.5s waiting for speech start
+          break;
+        }
+      }
+
+      if (!speechStarted) {
+        main.post(
+            () -> {
+              publishState(true, "未检测到说话", "", "", "请再试一次");
+              scheduleAutoHide(2500);
+            });
+        return;
+      }
+
+      byte[] bytes = pcmOut.toByteArray();
+      float[] samples = new float[bytes.length / 2];
+      for (int i = 0; i < samples.length; i++) {
+        short s = (short) ((bytes[i * 2] & 0xff) | ((bytes[i * 2 + 1] & 0xff) << 8));
+        samples[i] = s / 32768.0f;
+      }
+
+      main.post(() -> publishState(true, "离线识别中…", "", "", ""));
+      final String text = offlineAsr.recognize(samples, sampleRate);
+      if (text.isEmpty()) {
+        main.post(
+            () -> {
+              publishState(true, "未听清", "", "", "请再说一次");
+              scheduleAutoHide(2500);
+            });
+        return;
+      }
+      main.post(() -> processUserQuery(text));
+    } catch (Throwable t) {
+      AppLog.write("OFFLINE_ASR_ERR " + t.getMessage(), t);
+      main.post(
+          () -> {
+            publishState(true, "识别异常", "", "", t.getMessage());
+            scheduleAutoHide(3500);
+          });
+    } finally {
+      if (recorder != null) {
+        try {
+          recorder.stop();
+        } catch (Throwable ignored) {
+        }
+        try {
+          recorder.release();
+        } catch (Throwable ignored) {
+        }
+      }
+    }
   }
 
   private void processUserQuery(String text) {
