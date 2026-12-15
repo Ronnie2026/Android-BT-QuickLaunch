@@ -306,15 +306,31 @@ public class VoiceAssistantService extends Service {
 
     AudioRecord recorder = null;
     try {
-      recorder =
-          new AudioRecord(
-              MediaRecorder.AudioSource.MIC,
-              sampleRate,
-              AudioFormat.CHANNEL_IN_MONO,
-              AudioFormat.ENCODING_PCM_16BIT,
-              bufSize);
-      if (recorder.getState() != AudioRecord.STATE_INITIALIZED) {
-        AppLog.write("AUDIO_REC_INIT_FAIL state=" + recorder.getState(), null);
+      int[] sources = {
+        MediaRecorder.AudioSource.VOICE_RECOGNITION,
+        MediaRecorder.AudioSource.MIC,
+        MediaRecorder.AudioSource.DEFAULT
+      };
+      for (int src : sources) {
+        AudioRecord candidate =
+            new AudioRecord(
+                src,
+                sampleRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                bufSize);
+        if (candidate.getState() == AudioRecord.STATE_INITIALIZED) {
+          recorder = candidate;
+          AppLog.write("AUDIO_REC_OPEN source=" + src, null);
+          break;
+        }
+        AppLog.write("AUDIO_REC_INIT_FAIL source=" + src + " state=" + candidate.getState(), null);
+        try {
+          candidate.release();
+        } catch (Throwable ignored) {
+        }
+      }
+      if (recorder == null) {
         running = false;
         return;
       }
