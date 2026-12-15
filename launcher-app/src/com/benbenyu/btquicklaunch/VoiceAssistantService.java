@@ -21,19 +21,18 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
-import android.speech.RecognitionListener;
-import android.speech.RecognizerIntent;
-import android.speech.SpeechRecognizer;
+import android.os.SystemClock;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
-import java.util.ArrayList;
+import java.io.ByteArrayOutputStream;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Foreground microphone service running offline sherpa-onnx wake-word detection, Android speech
- * recognition, local launcher commands, and Volcano Engine Ark + MCP agent execution.
+ * Foreground microphone service running a single continuous AudioRecord pipeline for offline
+ * sherpa-onnx wake-word detection, Paraformer offline ASR, local launcher commands, and Doubao
+ * Ark + MCP execution with offline VITS TTS playback.
  */
 public class VoiceAssistantService extends Service {
   static final String ACTION_START = "com.benbenyu.btquicklaunch.VOICE_START";
@@ -53,6 +52,10 @@ public class VoiceAssistantService extends Service {
   private static final String CHANNEL_ID = "bt_voice_assistant";
   private static final int NOTIFICATION_ID = 1901;
 
+  private static final int MODE_KWS = 0;
+  private static final int MODE_ASR = 1;
+  private static final int MODE_BUSY = 2;
+
   private final Handler main = new Handler(Looper.getMainLooper());
   private final ExecutorService agentPool = Executors.newSingleThreadExecutor();
   private final ExecutorService ttsPool = Executors.newSingleThreadExecutor();
@@ -62,13 +65,13 @@ public class VoiceAssistantService extends Service {
 
   private SharedPreferences prefs;
   private VoiceOverlayPanel overlay;
-  private SpeechRecognizer recognizer;
-  private TextToSpeech tts;
-  private volatile boolean ttsReady = false;
+  private TextToSpeech systemTts;
+  private volatile boolean systemTtsReady = false;
 
   private volatile boolean running = false;
-  private volatile boolean kwsPaused = false;
-  private Thread kwsThread;
+  private volatile int audioMode = MODE_KWS;
+  private volatile long asrStartAllowedAt = 0L;
+  private Thread audioThread;
 
   private String lastStatus = "";
   private String lastUser = "";
@@ -114,7 +117,7 @@ public class VoiceAssistantService extends Service {
             new VoiceOverlayPanel.Actions() {
               @Override
               public void onSpeakAgain() {
-                startVoiceSession("手动继续");
+                enterAsrSession("手动继续");
               }
 
               @Override
@@ -122,7 +125,7 @@ public class VoiceAssistantService extends Service {
                 hideUiAndResumeKws();
               }
             });
-    initTts();
+    initSystemTts();
   }
 
   @Override
@@ -134,11 +137,12 @@ public class VoiceAssistantService extends Service {
       return START_NOT_STICKY;
     }
     if (ACTION_RELOAD.equals(action)) {
-      restartKwsLoop();
+      restartAudioLoop();
       return START_STICKY;
     }
     if (ACTION_TRIGGER.equals(action)) {
-      startVoiceSession("快捷键触发");
+      startAudioLoopIfNeeded();
+      enterAsrSession("快捷键触发");
       return START_STICKY;
     }
     if (ACTION_TEXT_QUERY.equals(action) && intent != null) {
@@ -152,7 +156,7 @@ public class VoiceAssistantService extends Service {
       stopSelf();
       return START_NOT_STICKY;
     }
-    startKwsLoopIfNeeded();
+    startAudioLoopIfNeeded();
     return START_STICKY;
   }
 
@@ -165,27 +169,20 @@ public class VoiceAssistantService extends Service {
   public void onDestroy() {
     super.onDestroy();
     main.removeCallbacks(autoHideTask);
-    stopKwsLoop();
+    stopAudioLoop();
     offlineAsr.release();
     offlineTts.release();
-    ttsPool.shutdownNow();
     if (overlay != null) overlay.hide();
-    if (recognizer != null) {
+    if (systemTts != null) {
       try {
-        recognizer.destroy();
+        systemTts.stop();
+        systemTts.shutdown();
       } catch (Throwable ignored) {
       }
-      recognizer = null;
-    }
-    if (tts != null) {
-      try {
-        tts.stop();
-        tts.shutdown();
-      } catch (Throwable ignored) {
-      }
-      tts = null;
+      systemTts = null;
     }
     agentPool.shutdownNow();
+    ttsPool.shutdownNow();
   }
 
   private void ensureForeground() {
@@ -226,37 +223,35 @@ public class VoiceAssistantService extends Service {
     }
   }
 
-  private void initTts() {
+  private void initSystemTts() {
     try {
-      tts =
+      systemTts =
           new TextToSpeech(
               this,
               status -> {
-                if (status == TextToSpeech.SUCCESS && tts != null) {
-                  int res = tts.setLanguage(Locale.SIMPLIFIED_CHINESE);
-                  ttsReady =
+                if (status == TextToSpeech.SUCCESS && systemTts != null) {
+                  int res = systemTts.setLanguage(Locale.SIMPLIFIED_CHINESE);
+                  systemTtsReady =
                       res != TextToSpeech.LANG_MISSING_DATA
                           && res != TextToSpeech.LANG_NOT_SUPPORTED;
-                  AppLog.write("TTS_INIT status=" + status + " ready=" + ttsReady + " langRes=" + res, null);
-                  tts.setOnUtteranceProgressListener(
+                  systemTts.setOnUtteranceProgressListener(
                       new UtteranceProgressListener() {
                         @Override
                         public void onStart(String utteranceId) {}
 
                         @Override
                         public void onDone(String utteranceId) {
-                          scheduleAutoHide(4500);
+                          scheduleAutoHide(4000);
                         }
 
                         @Override
                         public void onError(String utteranceId) {
-                          scheduleAutoHide(4500);
+                          scheduleAutoHide(4000);
                         }
                       });
                 }
               });
-    } catch (Throwable t) {
-      AppLog.write("TTS_INIT_ERR " + t.getMessage(), t);
+    } catch (Throwable ignored) {
     }
   }
 
@@ -266,231 +261,41 @@ public class VoiceAssistantService extends Service {
             == PackageManager.PERMISSION_GRANTED;
   }
 
-  private synchronized void restartKwsLoop() {
-    stopKwsLoop();
-    startKwsLoopIfNeeded();
+  private synchronized void restartAudioLoop() {
+    stopAudioLoop();
+    startAudioLoopIfNeeded();
     ensureForeground();
   }
 
-  private synchronized void startKwsLoopIfNeeded() {
+  private synchronized void startAudioLoopIfNeeded() {
     if (running) return;
-    if (!VoiceAssistantConfig.isEnabled(prefs)
-        || !VoiceAssistantConfig.isWakeWordEnabled(prefs)
-        || !WakeWordEngine.isModelReady(this)
-        || !hasMicPermission()) {
-      return;
-    }
+    if (!VoiceAssistantConfig.isEnabled(prefs) || !hasMicPermission()) return;
     running = true;
-    kwsPaused = false;
-    kwsThread = new Thread(this::kwsWorkerLoop, "va-kws-loop");
-    kwsThread.start();
+    audioMode =
+        (VoiceAssistantConfig.isWakeWordEnabled(prefs) && WakeWordEngine.isModelReady(this))
+            ? MODE_KWS
+            : MODE_BUSY;
+    audioThread = new Thread(this::unifiedAudioLoop, "va-audio-loop");
+    audioThread.start();
   }
 
-  private synchronized void stopKwsLoop() {
+  private synchronized void stopAudioLoop() {
     running = false;
-    if (kwsThread != null) {
-      kwsThread.interrupt();
+    if (audioThread != null) {
+      audioThread.interrupt();
       try {
-        kwsThread.join(600);
+        audioThread.join(700);
       } catch (InterruptedException ignored) {
       }
-      kwsThread = null;
+      audioThread = null;
     }
     kws.release();
   }
 
-  private void kwsWorkerLoop() {
-    if (!kws.init(this, prefs)) {
-      running = false;
-      return;
-    }
-    int sampleRate = 16000;
-    int minBuf =
-        AudioRecord.getMinBufferSize(
-            sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
-    int bufSize = Math.max(minBuf, sampleRate / 5 * 2);
-    short[] chunk = new short[1600]; // 100ms per read
-
-    while (running) {
-      if (kwsPaused) {
-        try {
-          Thread.sleep(120);
-        } catch (InterruptedException e) {
-          break;
-        }
-        continue;
-      }
-      AudioRecord recorder = null;
-      try {
-        recorder =
-            new AudioRecord(
-                MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                sampleRate,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                bufSize);
-        if (recorder.getState() != AudioRecord.STATE_INITIALIZED) {
-          Thread.sleep(1000);
-          continue;
-        }
-        recorder.startRecording();
-        while (running && !kwsPaused) {
-          int read = recorder.read(chunk, 0, chunk.length);
-          if (read > 0) {
-            String hit = kws.acceptAudio(chunk, read);
-            if (!hit.isEmpty()) {
-              AppLog.write("KWS_TRIGGERED keyword=" + hit, null);
-              kwsPaused = true;
-              main.post(() -> startVoiceSession("已唤醒: " + hit));
-              break;
-            }
-          }
-        }
-      } catch (InterruptedException e) {
-        break;
-      } catch (Throwable t) {
-        AppLog.write("KWS_REC_ERR " + t.getMessage(), t);
-        try {
-          Thread.sleep(1000);
-        } catch (InterruptedException e) {
-          break;
-        }
-      } finally {
-        if (recorder != null) {
-          try {
-            recorder.stop();
-          } catch (Throwable ignored) {
-          }
-          try {
-            recorder.release();
-          } catch (Throwable ignored) {
-          }
-        }
-      }
-    }
-    kws.release();
-  }
-
-  private void startVoiceSession(String reason) {
-    main.removeCallbacks(autoHideTask);
-    kwsPaused = true;
-    offlineTts.stop();
-    if (tts != null) {
-      try {
-        tts.stop();
-      } catch (Throwable ignored) {
-      }
-    }
-    if (!hasMicPermission()) {
-      publishState(true, "缺少麦克风权限", "", "", "请在桌面或设置中授予录音权限");
-      scheduleAutoHide(3500);
-      return;
-    }
-
-    playWakeBeep();
-    lastUser = "";
-    lastTool = "";
-    lastReply = "";
-    publishState(true, "聆听中… (" + reason + ")", "", "", "");
-
-    // Wait 320ms so wake beep finishes cleanly before AudioRecord samples noise floor.
-    main.postDelayed(this::beginSpeechRecognition, 320);
-  }
-
-  private void beginSpeechRecognition() {
-    if (OfflineAsrEngine.isModelReady(this)) {
-      agentPool.execute(this::recordAndRecognizeOffline);
-      return;
-    }
-    if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-      publishState(
-          true,
-          "未安装语音识别引擎",
-          "",
-          "",
-          "当前系统无内置语音识别服务，请在「设置 -> 语音助手与 MCP」下载离线语音识别模型 (~74MB)");
-      scheduleAutoHide(5000);
-      return;
-    }
-    if (recognizer != null) {
-      try {
-        recognizer.destroy();
-      } catch (Throwable ignored) {
-      }
-    }
-    recognizer = SpeechRecognizer.createSpeechRecognizer(this);
-    recognizer.setRecognitionListener(
-        new RecognitionListener() {
-          @Override
-          public void onReadyForSpeech(Bundle params) {
-            publishState(true, "请说话…", lastUser, lastTool, lastReply);
-          }
-
-          @Override
-          public void onBeginningOfSpeech() {}
-
-          @Override
-          public void onRmsChanged(float rmsdB) {}
-
-          @Override
-          public void onBufferReceived(byte[] buffer) {}
-
-          @Override
-          public void onEndOfSpeech() {
-            publishState(true, "识别中…", lastUser, lastTool, lastReply);
-          }
-
-          @Override
-          public void onError(int error) {
-            AppLog.write("ASR_ERROR code=" + error, null);
-            publishState(true, "未听清 (" + error + ")", lastUser, "", "请重试或点击继续对话");
-            scheduleAutoHide(2800);
-          }
-
-          @Override
-          public void onResults(Bundle results) {
-            ArrayList<String> list =
-                results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-            String text = (list != null && !list.isEmpty()) ? list.get(0).trim() : "";
-            if (text.isEmpty()) {
-              publishState(true, "未识别到内容", "", "", "");
-              scheduleAutoHide(2500);
-              return;
-            }
-            processUserQuery(text);
-          }
-
-          @Override
-          public void onPartialResults(Bundle partialResults) {
-            ArrayList<String> list =
-                partialResults.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-            if (list != null && !list.isEmpty()) {
-              lastUser = list.get(0);
-              publishState(true, "聆听中…", lastUser, lastTool, lastReply);
-            }
-          }
-
-          @Override
-          public void onEvent(int eventType, Bundle params) {}
-        });
-
-    Intent in = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
-    in.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
-    in.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN");
-    in.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
-    in.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
-    recognizer.startListening(in);
-  }
-
-  private void recordAndRecognizeOffline() {
-    if (!offlineAsr.ensureInit(this)) {
-      main.post(
-          () -> {
-            publishState(true, "识别引擎初始化失败", "", "", "请检查离线识别模型文件是否完整");
-            scheduleAutoHide(3500);
-          });
-      return;
-    }
+  private void unifiedAudioLoop() {
+    boolean kwsEnabled =
+        VoiceAssistantConfig.isWakeWordEnabled(prefs) && kws.init(this, prefs);
+    offlineAsr.ensureInit(this);
 
     int sampleRate = 16000;
     int minBuf =
@@ -499,101 +304,116 @@ public class VoiceAssistantService extends Service {
     int bufSize = Math.max(minBuf, sampleRate / 5 * 2);
     short[] chunk = new short[1600]; // 100ms
 
-    java.io.ByteArrayOutputStream pcmOut = new java.io.ByteArrayOutputStream();
     AudioRecord recorder = null;
     try {
       recorder =
           new AudioRecord(
-              MediaRecorder.AudioSource.VOICE_RECOGNITION,
+              MediaRecorder.AudioSource.MIC,
               sampleRate,
               AudioFormat.CHANNEL_IN_MONO,
               AudioFormat.ENCODING_PCM_16BIT,
               bufSize);
       if (recorder.getState() != AudioRecord.STATE_INITIALIZED) {
-        main.post(
-            () -> {
-              publishState(true, "麦克风打开失败", "", "", "请检查录音权限或占用情况");
-              scheduleAutoHide(3000);
-            });
+        AppLog.write("AUDIO_REC_INIT_FAIL state=" + recorder.getState(), null);
+        running = false;
         return;
       }
       recorder.startRecording();
-      main.post(() -> publishState(true, "请说话…（离线识别）", "", "", ""));
+      AppLog.write("AUDIO_LOOP_STARTED kws=" + kwsEnabled, null);
 
+      ByteArrayOutputStream asrPcm = new ByteArrayOutputStream();
       boolean speechStarted = false;
       int silentChunks = 0;
-      int totalChunks = 0;
-      double noiseFloor = 240.0;
+      int asrChunks = 0;
+      double noiseFloor = 80.0;
+      double maxRms = 0.0;
 
-      while (totalChunks < 90) { // max 9 seconds
+      while (running) {
         int read = recorder.read(chunk, 0, chunk.length);
-        if (read <= 0) continue;
-        totalChunks++;
-
-        double sumSq = 0;
-        for (int i = 0; i < read; i++) {
-          sumSq += chunk[i] * (double) chunk[i];
-          pcmOut.write(chunk[i] & 0xff);
-          pcmOut.write((chunk[i] >> 8) & 0xff);
+        if (read <= 0) {
+          Thread.sleep(20);
+          continue;
         }
-        double rms = Math.sqrt(sumSq / read);
-        if (!speechStarted && totalChunks <= 3) {
-          noiseFloor = Math.max(150.0, Math.min(600.0, (noiseFloor + rms) * 0.5));
-        }
-        double threshold = Math.max(280.0, noiseFloor * 1.8);
 
-        if (rms >= threshold) {
-          if (!speechStarted) {
-            speechStarted = true;
-            main.post(() -> publishState(true, "正在听你说…", "", "", ""));
-          }
+        int mode = audioMode;
+        if (mode == MODE_KWS) {
+          asrPcm.reset();
+          speechStarted = false;
           silentChunks = 0;
-        } else if (speechStarted) {
-          silentChunks++;
-          if (silentChunks >= 9) break; // ~0.9s silence after speech
-        } else if (totalChunks >= 45) { // ~4.5s waiting for speech start
-          break;
+          asrChunks = 0;
+          maxRms = 0.0;
+          if (kwsEnabled) {
+            String hit = kws.acceptAudio(chunk, read);
+            if (!hit.isEmpty()) {
+              AppLog.write("KWS_TRIGGERED keyword=" + hit, null);
+              main.post(() -> enterAsrSession("已唤醒: " + hit));
+            }
+          }
+          continue;
+        }
+
+        if (mode == MODE_ASR) {
+          if (SystemClock.elapsedRealtime() < asrStartAllowedAt) {
+            asrPcm.reset();
+            speechStarted = false;
+            silentChunks = 0;
+            asrChunks = 0;
+            noiseFloor = 80.0;
+            maxRms = 0.0;
+            continue;
+          }
+          asrChunks++;
+          double sumSq = 0;
+          for (int i = 0; i < read; i++) {
+            sumSq += chunk[i] * (double) chunk[i];
+            asrPcm.write(chunk[i] & 0xff);
+            asrPcm.write((chunk[i] >> 8) & 0xff);
+          }
+          double rms = Math.sqrt(sumSq / read);
+          if (rms > maxRms) maxRms = rms;
+          if (!speechStarted && asrChunks <= 3) {
+            noiseFloor = Math.max(40.0, Math.min(350.0, (noiseFloor + rms) * 0.5));
+          }
+          double threshold = Math.max(100.0, noiseFloor * 1.6);
+
+          if (rms >= threshold) {
+            if (!speechStarted) {
+              speechStarted = true;
+              main.post(() -> publishState(true, "正在听你说…", "", "", ""));
+            }
+            silentChunks = 0;
+          } else if (speechStarted) {
+            silentChunks++;
+            if (silentChunks >= 9) { // ~0.9s silence ends utterance
+              finishAsrCapture(asrPcm.toByteArray(), sampleRate, maxRms, noiseFloor);
+              asrPcm.reset();
+              speechStarted = false;
+              silentChunks = 0;
+              asrChunks = 0;
+              maxRms = 0.0;
+            }
+          } else if (asrChunks >= 45) { // ~4.5s waiting for speech
+            finishAsrCapture(asrPcm.toByteArray(), sampleRate, maxRms, noiseFloor);
+            asrPcm.reset();
+            speechStarted = false;
+            silentChunks = 0;
+            asrChunks = 0;
+            maxRms = 0.0;
+          }
+
+          if (asrChunks >= 85) { // max ~8.5s capture
+            finishAsrCapture(asrPcm.toByteArray(), sampleRate, maxRms, noiseFloor);
+            asrPcm.reset();
+            speechStarted = false;
+            silentChunks = 0;
+            asrChunks = 0;
+            maxRms = 0.0;
+          }
         }
       }
-
-      if (!speechStarted) {
-        AppLog.write("ASR_NO_SPEECH noiseFloor=" + (int) noiseFloor, null);
-        main.post(
-            () -> {
-              publishState(true, "未检测到说话", "", "", "请再试一次");
-              scheduleAutoHide(2500);
-            });
-        return;
-      }
-
-      byte[] bytes = pcmOut.toByteArray();
-      float[] samples = new float[bytes.length / 2];
-      for (int i = 0; i < samples.length; i++) {
-        short s = (short) ((bytes[i * 2] & 0xff) | ((bytes[i * 2 + 1] & 0xff) << 8));
-        samples[i] = s / 32768.0f;
-      }
-
-      main.post(() -> publishState(true, "离线识别中…", "", "", ""));
-      long t0 = android.os.SystemClock.elapsedRealtime();
-      final String text = offlineAsr.recognize(samples, sampleRate);
-      long asrMs = android.os.SystemClock.elapsedRealtime() - t0;
-      AppLog.write("ASR_RESULT ms=" + asrMs + " text=" + text, null);
-      if (text.isEmpty()) {
-        main.post(
-            () -> {
-              publishState(true, "未听清", "", "", "请再说一次");
-              scheduleAutoHide(2500);
-            });
-        return;
-      }
-      main.post(() -> processUserQuery(text));
+    } catch (InterruptedException ignored) {
     } catch (Throwable t) {
-      AppLog.write("OFFLINE_ASR_ERR " + t.getMessage(), t);
-      main.post(
-          () -> {
-            publishState(true, "识别异常", "", "", t.getMessage());
-            scheduleAutoHide(3500);
-          });
+      AppLog.write("AUDIO_LOOP_ERR " + t.getMessage(), t);
     } finally {
       if (recorder != null) {
         try {
@@ -605,12 +425,87 @@ public class VoiceAssistantService extends Service {
         } catch (Throwable ignored) {
         }
       }
+      kws.release();
     }
+  }
+
+  private void finishAsrCapture(byte[] bytes, int sampleRate, double maxRms, double noiseFloor) {
+    audioMode = MODE_BUSY;
+    AppLog.write(
+        "ASR_CAPTURE bytes=" + bytes.length + " maxRms=" + (int) maxRms + " floor=" + (int) noiseFloor,
+        null);
+    if (maxRms < 30.0 || bytes.length < 3200) {
+      main.post(
+          () -> {
+            publishState(true, "未检测到说话", "", "", "请靠近麦克风再试一次");
+            scheduleAutoHide(2500);
+          });
+      return;
+    }
+    main.post(() -> publishState(true, "离线识别中…", "", "", ""));
+    agentPool.execute(
+        () -> {
+          if (!offlineAsr.ensureInit(this)) {
+            main.post(
+                () -> {
+                  publishState(true, "识别引擎未就绪", "", "", "请检查离线识别模型");
+                  scheduleAutoHide(3000);
+                });
+            return;
+          }
+          float[] samples = new float[bytes.length / 2];
+          for (int i = 0; i < samples.length; i++) {
+            short s = (short) ((bytes[i * 2] & 0xff) | ((bytes[i * 2 + 1] & 0xff) << 8));
+            samples[i] = s / 32768.0f;
+          }
+          long t0 = SystemClock.elapsedRealtime();
+          String text = offlineAsr.recognize(samples, sampleRate);
+          long ms = SystemClock.elapsedRealtime() - t0;
+          AppLog.write("ASR_RESULT ms=" + ms + " maxRms=" + (int) maxRms + " text=" + text, null);
+          if (text.isEmpty()) {
+            main.post(
+                () -> {
+                  publishState(true, "未听清", "", "", "请再说一次");
+                  scheduleAutoHide(2500);
+                });
+            return;
+          }
+          main.post(() -> processUserQuery(text));
+        });
+  }
+
+  private void enterAsrSession(String reason) {
+    main.removeCallbacks(autoHideTask);
+    offlineTts.stop();
+    if (systemTts != null) {
+      try {
+        systemTts.stop();
+      } catch (Throwable ignored) {
+      }
+    }
+    if (!hasMicPermission()) {
+      publishState(true, "缺少麦克风权限", "", "", "请在桌面或设置中授予录音权限");
+      scheduleAutoHide(3500);
+      return;
+    }
+    if (!OfflineAsrEngine.isModelReady(this)) {
+      publishState(true, "离线识别模型未就绪", "", "", "请在设置中下载离线语音识别模型");
+      scheduleAutoHide(3500);
+      return;
+    }
+
+    playWakeBeep();
+    lastUser = "";
+    lastTool = "";
+    lastReply = "";
+    asrStartAllowedAt = SystemClock.elapsedRealtime() + 260L;
+    audioMode = MODE_ASR;
+    publishState(true, "请说话… (" + reason + ")", "", "", "");
   }
 
   private void processUserQuery(String text) {
     main.removeCallbacks(autoHideTask);
-    kwsPaused = true;
+    audioMode = MODE_BUSY;
     lastUser = text;
     lastTool = "";
     lastReply = "";
@@ -674,7 +569,7 @@ public class VoiceAssistantService extends Service {
           });
       return;
     }
-    if (!ttsReady || tts == null) {
+    if (!systemTtsReady || systemTts == null) {
       scheduleAutoHide(4500);
       return;
     }
@@ -683,7 +578,8 @@ public class VoiceAssistantService extends Service {
           try {
             Bundle params = new Bundle();
             params.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC);
-            tts.speak(text, TextToSpeech.QUEUE_FLUSH, params, "va_reply_" + System.currentTimeMillis());
+            systemTts.speak(
+                text, TextToSpeech.QUEUE_FLUSH, params, "va_reply_" + System.currentTimeMillis());
           } catch (Throwable t) {
             scheduleAutoHide(4500);
           }
@@ -693,8 +589,8 @@ public class VoiceAssistantService extends Service {
   private void playWakeBeep() {
     try {
       ToneGenerator tg = new ToneGenerator(AudioManager.STREAM_NOTIFICATION, 75);
-      tg.startTone(ToneGenerator.TONE_PROP_ACK, 140);
-      main.postDelayed(tg::release, 250);
+      tg.startTone(ToneGenerator.TONE_PROP_ACK, 120);
+      main.postDelayed(tg::release, 220);
     } catch (Throwable ignored) {
     }
   }
@@ -708,7 +604,10 @@ public class VoiceAssistantService extends Service {
     main.removeCallbacks(autoHideTask);
     publishState(false, "", "", "", "");
     kws.reset();
-    kwsPaused = false;
+    audioMode =
+        (VoiceAssistantConfig.isWakeWordEnabled(prefs) && WakeWordEngine.isModelReady(this))
+            ? MODE_KWS
+            : MODE_BUSY;
   }
 
   private void publishState(
