@@ -2976,6 +2976,7 @@ public class MainActivity extends Activity {
   }
 
   private LinearLayout desktopVoiceCard;
+  private VoiceOverlayPanel.SiriEdgeGlowView desktopGlowView;
   private TextView desktopVoiceStatus;
   private TextView desktopVoiceBody;
   private BroadcastReceiver voiceStateReceiver;
@@ -2983,6 +2984,10 @@ public class MainActivity extends Activity {
 
   void attachDesktopVoiceCard(FrameLayout root) {
     boolean paper = lightPaper();
+    desktopGlowView = new VoiceOverlayPanel.SiriEdgeGlowView(this);
+    desktopGlowView.setVisibility(View.GONE);
+    root.addView(desktopGlowView, new FrameLayout.LayoutParams(-1, -1));
+
     desktopVoiceCard = new LinearLayout(this);
     desktopVoiceCard.setOrientation(LinearLayout.VERTICAL);
     desktopVoiceCard.setPadding(dp(14), dp(12), dp(14), dp(12));
@@ -3019,8 +3024,16 @@ public class MainActivity extends Activity {
                     && (!VoiceOverlayPanel.canDrawOverlays(MainActivity.this)
                         || !VoiceAssistantConfig.isOverlayEnabled(p));
             if (!show) {
+              if (desktopGlowView != null) {
+                desktopGlowView.stopAnim();
+                desktopGlowView.setVisibility(View.GONE);
+              }
               desktopVoiceCard.setVisibility(View.GONE);
               return;
+            }
+            if (desktopGlowView != null) {
+              desktopGlowView.setVisibility(View.VISIBLE);
+              desktopGlowView.startAnim();
             }
             desktopVoiceCard.setVisibility(View.VISIBLE);
             String st = in.getStringExtra(VoiceAssistantService.EXTRA_STATUS);

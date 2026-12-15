@@ -21,6 +21,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.os.SystemClock;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
@@ -72,6 +73,7 @@ public class VoiceAssistantService extends Service {
   private volatile int audioMode = MODE_KWS;
   private volatile long asrStartAllowedAt = 0L;
   private Thread audioThread;
+  private PowerManager.WakeLock screenWakeLock;
 
   private String lastStatus = "";
   private String lastUser = "";
@@ -170,6 +172,7 @@ public class VoiceAssistantService extends Service {
     super.onDestroy();
     main.removeCallbacks(autoHideTask);
     stopAudioLoop();
+    releaseScreenWakeLock();
     offlineAsr.release();
     offlineTts.release();
     if (overlay != null) overlay.hide();
@@ -510,6 +513,7 @@ public class VoiceAssistantService extends Service {
       return;
     }
 
+    wakeScreen();
     playWakeBeep();
     lastUser = "";
     lastTool = "";
@@ -618,12 +622,38 @@ public class VoiceAssistantService extends Service {
 
   private void hideUiAndResumeKws() {
     main.removeCallbacks(autoHideTask);
+    releaseScreenWakeLock();
     publishState(false, "", "", "", "");
     kws.reset();
     audioMode =
         (VoiceAssistantConfig.isWakeWordEnabled(prefs) && WakeWordEngine.isModelReady(this))
             ? MODE_KWS
             : MODE_BUSY;
+  }
+
+  @SuppressWarnings("deprecation")
+  private void wakeScreen() {
+    try {
+      PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+      if (pm == null) return;
+      releaseScreenWakeLock();
+      screenWakeLock =
+          pm.newWakeLock(
+              PowerManager.SCREEN_BRIGHT_WAKE_LOCK | PowerManager.ACQUIRE_CAUSES_WAKEUP,
+              "btquicklaunch:voice_wake");
+      screenWakeLock.acquire(15000L);
+    } catch (Throwable ignored) {
+    }
+  }
+
+  private void releaseScreenWakeLock() {
+    if (screenWakeLock != null) {
+      try {
+        if (screenWakeLock.isHeld()) screenWakeLock.release();
+      } catch (Throwable ignored) {
+      }
+      screenWakeLock = null;
+    }
   }
 
   private void publishState(

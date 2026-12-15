@@ -1,8 +1,14 @@
 package com.benbenyu.btquicklaunch;
 
+import android.animation.ValueAnimator;
 import android.content.Context;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Matrix;
+import android.graphics.Paint;
 import android.graphics.PixelFormat;
+import android.graphics.RectF;
+import android.graphics.SweepGradient;
 import android.graphics.Typeface;
 import android.os.Build;
 import android.os.Handler;
@@ -11,13 +17,14 @@ import android.provider.Settings;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
+import android.view.animation.LinearInterpolator;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
 /**
- * Compact dark floating status card showing live speech transcription, MCP tool calls, and
- * Doubao replies. Falls back cleanly when overlay permission is not granted.
+ * Floating voice assistant status card paired with an Apple Intelligence / Siri-style animated
+ * rainbow edge-glow marquee around the screen perimeter.
  */
 final class VoiceOverlayPanel {
   interface Actions {
@@ -30,6 +37,9 @@ final class VoiceOverlayPanel {
   private final WindowManager wm;
   private final Handler main = new Handler(Looper.getMainLooper());
   private final Actions actions;
+
+  private SiriEdgeGlowView edgeGlowView;
+  private boolean glowAttached = false;
 
   private LinearLayout rootView;
   private TextView statusText;
@@ -52,6 +62,7 @@ final class VoiceOverlayPanel {
     main.post(
         () -> {
           if (!canDrawOverlays(appContext) || wm == null) return;
+          ensureGlowAttached();
           ensureView();
           if (!attached) {
             WindowManager.LayoutParams lp =
@@ -62,7 +73,9 @@ final class VoiceOverlayPanel {
                         ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
                         : WindowManager.LayoutParams.TYPE_PHONE,
                     WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
-                        | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+                        | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                        | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+                        | WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED,
                     PixelFormat.TRANSLUCENT);
             lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
             lp.y = dp(42);
@@ -91,7 +104,45 @@ final class VoiceOverlayPanel {
             }
           }
           attached = false;
+          if (glowAttached && wm != null && edgeGlowView != null) {
+            edgeGlowView.stopAnim();
+            try {
+              wm.removeViewImmediate(edgeGlowView);
+            } catch (Throwable ignored) {
+            }
+          }
+          glowAttached = false;
         });
+  }
+
+  private void ensureGlowAttached() {
+    if (edgeGlowView == null) {
+      edgeGlowView = new SiriEdgeGlowView(appContext);
+    }
+    if (!glowAttached) {
+      WindowManager.LayoutParams lp =
+          new WindowManager.LayoutParams(
+              WindowManager.LayoutParams.MATCH_PARENT,
+              WindowManager.LayoutParams.MATCH_PARENT,
+              Build.VERSION.SDK_INT >= 26
+                  ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                  : WindowManager.LayoutParams.TYPE_PHONE,
+              WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                  | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                  | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                  | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                  | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                  | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+                  | WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED,
+              PixelFormat.TRANSLUCENT);
+      try {
+        wm.addView(edgeGlowView, lp);
+        glowAttached = true;
+      } catch (Throwable t) {
+        AppLog.write("GLOW_ADD_ERR " + t.getMessage(), t);
+      }
+    }
+    edgeGlowView.startAnim();
   }
 
   private void updateText(TextView tv, String text) {
@@ -181,5 +232,95 @@ final class VoiceOverlayPanel {
 
   private int dp(int v) {
     return (int) (v * appContext.getResources().getDisplayMetrics().density);
+  }
+
+  /** Animated Apple Intelligence / Siri-style colorful edge-glow marquee view. */
+  static final class SiriEdgeGlowView extends View {
+    private static final int[] SIRI_COLORS = {
+      0xFFFF2E93, // Magenta
+      0xFFA855F7, // Purple
+      0xFF3B82F6, // Blue
+      0xFF06B6D4, // Cyan
+      0xFFF97316, // Warm Amber
+      0xFFFF2E93  // Loop back to Magenta
+    };
+
+    private final Paint outerGlowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint innerCrispPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Matrix matrix = new Matrix();
+    private final RectF rect = new RectF();
+    private SweepGradient shader;
+    private ValueAnimator animator;
+    private float angle = 0f;
+    private float pulse = 0f;
+
+    SiriEdgeGlowView(Context c) {
+      super(c);
+      setLayerType(LAYER_TYPE_SOFTWARE, null);
+      float d = c.getResources().getDisplayMetrics().density;
+
+      outerGlowPaint.setStyle(Paint.Style.STROKE);
+      outerGlowPaint.setStrokeWidth(16f * d);
+      outerGlowPaint.setMaskFilter(
+          new android.graphics.BlurMaskFilter(14f * d, android.graphics.BlurMaskFilter.Blur.NORMAL));
+
+      innerCrispPaint.setStyle(Paint.Style.STROKE);
+      innerCrispPaint.setStrokeWidth(4.5f * d);
+      innerCrispPaint.setMaskFilter(
+          new android.graphics.BlurMaskFilter(2.5f * d, android.graphics.BlurMaskFilter.Blur.NORMAL));
+    }
+
+    void startAnim() {
+      if (animator != null && animator.isRunning()) return;
+      animator = ValueAnimator.ofFloat(0f, 360f);
+      animator.setDuration(2400L);
+      animator.setRepeatCount(ValueAnimator.INFINITE);
+      animator.setInterpolator(new LinearInterpolator());
+      animator.addUpdateListener(
+          a -> {
+            angle = (float) a.getAnimatedValue();
+            pulse = (float) (0.82 + 0.18 * Math.sin(Math.toRadians(angle * 2f)));
+            invalidate();
+          });
+      animator.start();
+    }
+
+    void stopAnim() {
+      if (animator != null) {
+        animator.cancel();
+        animator = null;
+      }
+    }
+
+    @Override
+    protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+      super.onSizeChanged(w, h, oldw, oldh);
+      if (w > 0 && h > 0) {
+        shader = new SweepGradient(w / 2f, h / 2f, SIRI_COLORS, null);
+        outerGlowPaint.setShader(shader);
+        innerCrispPaint.setShader(shader);
+      }
+    }
+
+    @Override
+    protected void onDraw(Canvas canvas) {
+      super.onDraw(canvas);
+      int w = getWidth();
+      int h = getHeight();
+      if (w <= 0 || h <= 0 || shader == null) return;
+
+      matrix.setRotate(angle, w / 2f, h / 2f);
+      shader.setLocalMatrix(matrix);
+
+      float d = getResources().getDisplayMetrics().density;
+      float inset = 2f * d;
+      float radius = 26f * d;
+      rect.set(inset, inset, w - inset, h - inset);
+
+      outerGlowPaint.setAlpha((int) (215 * pulse));
+      innerCrispPaint.setAlpha(245);
+      canvas.drawRoundRect(rect, radius, radius, outerGlowPaint);
+      canvas.drawRoundRect(rect, radius, radius, innerCrispPaint);
+    }
   }
 }
