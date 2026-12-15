@@ -43,6 +43,13 @@ final class WakeWordEngine {
 
   static boolean isModelReady(Context c) {
     File dir = modelDir(c);
+    if (!hasModelFiles(dir)) {
+      BundledVoiceAssets.ensureExtracted(c, "kws", dir);
+    }
+    return hasModelFiles(dir);
+  }
+
+  private static boolean hasModelFiles(File dir) {
     return findFile(dir, "encoder", ".onnx") != null
         && findFile(dir, "decoder", ".onnx") != null
         && findFile(dir, "joiner", ".onnx") != null

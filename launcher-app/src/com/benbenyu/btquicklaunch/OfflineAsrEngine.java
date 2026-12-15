@@ -35,6 +35,9 @@ final class OfflineAsrEngine {
 
   static boolean isModelReady(Context c) {
     File dir = modelDir(c);
+    if (findModelFile(dir) == null || !new File(dir, "tokens.txt").isFile()) {
+      BundledVoiceAssets.ensureExtracted(c, "asr", dir);
+    }
     return findModelFile(dir) != null && new File(dir, "tokens.txt").isFile();
   }
 

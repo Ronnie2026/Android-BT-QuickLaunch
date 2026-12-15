@@ -55,8 +55,10 @@ public class VoiceAssistantService extends Service {
 
   private final Handler main = new Handler(Looper.getMainLooper());
   private final ExecutorService agentPool = Executors.newSingleThreadExecutor();
+  private final ExecutorService ttsPool = Executors.newSingleThreadExecutor();
   private final WakeWordEngine kws = new WakeWordEngine();
   private final OfflineAsrEngine offlineAsr = new OfflineAsrEngine();
+  private final OfflineTtsEngine offlineTts = new OfflineTtsEngine();
 
   private SharedPreferences prefs;
   private VoiceOverlayPanel overlay;
@@ -165,6 +167,8 @@ public class VoiceAssistantService extends Service {
     main.removeCallbacks(autoHideTask);
     stopKwsLoop();
     offlineAsr.release();
+    offlineTts.release();
+    ttsPool.shutdownNow();
     if (overlay != null) overlay.hide();
     if (recognizer != null) {
       try {
@@ -233,6 +237,7 @@ public class VoiceAssistantService extends Service {
                   ttsReady =
                       res != TextToSpeech.LANG_MISSING_DATA
                           && res != TextToSpeech.LANG_NOT_SUPPORTED;
+                  AppLog.write("TTS_INIT status=" + status + " ready=" + ttsReady + " langRes=" + res, null);
                   tts.setOnUtteranceProgressListener(
                       new UtteranceProgressListener() {
                         @Override
@@ -369,6 +374,7 @@ public class VoiceAssistantService extends Service {
   private void startVoiceSession(String reason) {
     main.removeCallbacks(autoHideTask);
     kwsPaused = true;
+    offlineTts.stop();
     if (tts != null) {
       try {
         tts.stop();
@@ -387,8 +393,8 @@ public class VoiceAssistantService extends Service {
     lastReply = "";
     publishState(true, "聆听中… (" + reason + ")", "", "", "");
 
-    // Give AudioRecord a brief moment to release microphone hardware before SpeechRecognizer opens it.
-    main.postDelayed(this::beginSpeechRecognition, 180);
+    // Wait 320ms so wake beep finishes cleanly before AudioRecord samples noise floor.
+    main.postDelayed(this::beginSpeechRecognition, 320);
   }
 
   private void beginSpeechRecognition() {
@@ -517,9 +523,9 @@ public class VoiceAssistantService extends Service {
       boolean speechStarted = false;
       int silentChunks = 0;
       int totalChunks = 0;
-      double noiseFloor = 300.0;
+      double noiseFloor = 240.0;
 
-      while (totalChunks < 100) { // max 10 seconds
+      while (totalChunks < 90) { // max 9 seconds
         int read = recorder.read(chunk, 0, chunk.length);
         if (read <= 0) continue;
         totalChunks++;
@@ -531,23 +537,27 @@ public class VoiceAssistantService extends Service {
           pcmOut.write((chunk[i] >> 8) & 0xff);
         }
         double rms = Math.sqrt(sumSq / read);
-        if (!speechStarted && totalChunks <= 4) {
-          noiseFloor = Math.max(200.0, Math.min(1800.0, (noiseFloor + rms) * 0.55));
+        if (!speechStarted && totalChunks <= 3) {
+          noiseFloor = Math.max(150.0, Math.min(600.0, (noiseFloor + rms) * 0.5));
         }
-        double threshold = Math.max(450.0, noiseFloor * 2.2);
+        double threshold = Math.max(280.0, noiseFloor * 1.8);
 
         if (rms >= threshold) {
-          speechStarted = true;
+          if (!speechStarted) {
+            speechStarted = true;
+            main.post(() -> publishState(true, "正在听你说…", "", "", ""));
+          }
           silentChunks = 0;
         } else if (speechStarted) {
           silentChunks++;
-          if (silentChunks >= 11) break; // ~1.1s silence after speech
+          if (silentChunks >= 9) break; // ~0.9s silence after speech
         } else if (totalChunks >= 45) { // ~4.5s waiting for speech start
           break;
         }
       }
 
       if (!speechStarted) {
+        AppLog.write("ASR_NO_SPEECH noiseFloor=" + (int) noiseFloor, null);
         main.post(
             () -> {
               publishState(true, "未检测到说话", "", "", "请再试一次");
@@ -564,7 +574,10 @@ public class VoiceAssistantService extends Service {
       }
 
       main.post(() -> publishState(true, "离线识别中…", "", "", ""));
+      long t0 = android.os.SystemClock.elapsedRealtime();
       final String text = offlineAsr.recognize(samples, sampleRate);
+      long asrMs = android.os.SystemClock.elapsedRealtime() - t0;
+      AppLog.write("ASR_RESULT ms=" + asrMs + " text=" + text, null);
       if (text.isEmpty()) {
         main.post(
             () -> {
@@ -636,6 +649,7 @@ public class VoiceAssistantService extends Service {
                       }
                     });
             lastReply = reply;
+            AppLog.write("AGENT_OK len=" + (reply == null ? 0 : reply.length()), null);
             publishState(true, "豆包回复", lastUser, lastTool, lastReply);
             speakReply(reply);
           } catch (Exception e) {
@@ -648,7 +662,19 @@ public class VoiceAssistantService extends Service {
   }
 
   private void speakReply(String text) {
-    if (!VoiceAssistantConfig.isTtsEnabled(prefs) || !ttsReady || tts == null || text == null) {
+    if (!VoiceAssistantConfig.isTtsEnabled(prefs) || text == null || text.trim().isEmpty()) {
+      scheduleAutoHide(4500);
+      return;
+    }
+    if (OfflineTtsEngine.isModelReady(this)) {
+      ttsPool.execute(
+          () -> {
+            offlineTts.speakBlocking(VoiceAssistantService.this, text);
+            scheduleAutoHide(3500);
+          });
+      return;
+    }
+    if (!ttsReady || tts == null) {
       scheduleAutoHide(4500);
       return;
     }

@@ -28,7 +28,17 @@ if (!(Test-Path $kotlinJar)) {
   Invoke-WebRequest -Uri 'https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/1.9.24/kotlin-stdlib-1.9.24.jar' -OutFile $kotlinJar
 }
 
-New-Item -ItemType Directory -Force launcher-app\build\classes,launcher-app\build\dex,launcher-app\build\native\lib\arm64-v8a,dist,.keys | Out-Null
+New-Item -ItemType Directory -Force launcher-app\build\classes,launcher-app\build\dex,launcher-app\build\native\lib\arm64-v8a,launcher-app\build\assets\voice-models\kws,launcher-app\build\assets\voice-models\asr,launcher-app\build\assets\voice-models\tts,dist,.keys | Out-Null
+Copy-Item launcher-app\assets\* launcher-app\build\assets\ -Recurse -Force
+if (Test-Path .tools\kws-model\tokens.txt) {
+  Copy-Item .tools\kws-model\*int8*.onnx,.tools\kws-model\decoder*.onnx,.tools\kws-model\tokens.txt launcher-app\build\assets\voice-models\kws\ -Force
+}
+if (Test-Path .tools\asr-model\tokens.txt) {
+  Copy-Item .tools\asr-model\* launcher-app\build\assets\voice-models\asr\ -Force
+}
+if (Test-Path .tools\tts-model\tokens.txt) {
+  Copy-Item .tools\tts-model\* launcher-app\build\assets\voice-models\tts\ -Force
+}
 Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'launcher-app\build\classes') -Filter '*.class' -Recurse | ForEach-Object { Remove-Item -LiteralPath $_.FullName }
 $sources=(Get-ChildItem launcher-app\src -Filter '*.java' -Recurse).FullName
 $cp = "$android;$sherpaJar;$kotlinJar"
@@ -37,7 +47,7 @@ if($LASTEXITCODE){throw 'Java compilation failed'}
 $classes=(Get-ChildItem launcher-app\build\classes -Filter '*.class' -Recurse).FullName
 & "$java\java.exe" -cp $toolchain.DexJar com.android.tools.r8.D8 --min-api 26 --lib $android --output launcher-app\build\dex $classes $sherpaJar $kotlinJar
 if($LASTEXITCODE){throw 'DEX compilation failed'}
-& "$tools\aapt.exe" package -f -M launcher-app\AndroidManifest.xml -S launcher-app\res -A launcher-app\assets -I $android -F launcher-app\build\unsigned.apk
+& "$tools\aapt.exe" package -f -M launcher-app\AndroidManifest.xml -S launcher-app\res -A launcher-app\build\assets -I $android -F launcher-app\build\unsigned.apk
 if($LASTEXITCODE){throw 'Resource packaging failed'}
 Copy-Item $sherpaSo launcher-app\build\native\lib\arm64-v8a\libsherpa-onnx-jni.so -Force
 & "$java\jar.exe" uf launcher-app\build\unsigned.apk -C launcher-app\build\dex classes.dex

@@ -104,12 +104,23 @@ final class ArkAgentClient {
       JSONObject body = new JSONObject();
       body.put("model", model);
       body.put("messages", messages);
+      body.put("thinking", new JSONObject().put("type", "disabled"));
       if (tools.length() > 0) {
         body.put("tools", tools);
         body.put("tool_choice", "auto");
       }
 
-      JSONObject resp = postChatCompletions(endpoint, apiKey, body);
+      JSONObject resp;
+      try {
+        resp = postChatCompletions(endpoint, apiKey, body);
+      } catch (IOException e) {
+        if (e.getMessage() != null && e.getMessage().contains("400") && body.has("thinking")) {
+          body.remove("thinking");
+          resp = postChatCompletions(endpoint, apiKey, body);
+        } else {
+          throw e;
+        }
+      }
       JSONArray choices = resp.optJSONArray("choices");
       if (choices == null || choices.length() == 0) {
         throw new IOException("火山方舟返回空 choices: " + resp);

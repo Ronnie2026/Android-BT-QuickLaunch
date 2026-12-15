@@ -30,15 +30,43 @@ if [[ ! -f "$KOTLIN_JAR" ]]; then
   curl -sL "https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/1.9.24/kotlin-stdlib-1.9.24.jar" -o "$KOTLIN_JAR"
 fi
 
-rm -rf launcher-app/build/classes launcher-app/build/dex launcher-app/build/native
-mkdir -p launcher-app/build/classes launcher-app/build/dex launcher-app/build/native/lib/arm64-v8a dist .keys
+# Ensure bundled voice models (KWS + ASR + TTS) exist in .tools/
+if [[ ! -f ".tools/kws-model/tokens.txt" ]]; then
+  echo "Downloading bundled KWS model..."
+  mkdir -p .tools/kws-tmp .tools/kws-model
+  curl -sL "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01-mobile.tar.bz2" -o .tools/kws-tmp/kws.tar.bz2
+  tar -xjf .tools/kws-tmp/kws.tar.bz2 -C .tools/kws-tmp
+  find .tools/kws-tmp -type f \( -name "*int8*.onnx" -o -name "decoder*.onnx" -o -name "tokens.txt" \) -exec cp {} .tools/kws-model/ \;
+fi
+if [[ ! -f ".tools/asr-model/tokens.txt" ]]; then
+  echo "Downloading bundled ASR model..."
+  mkdir -p .tools/asr-tmp .tools/asr-model
+  curl -sL "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-paraformer-zh-small-2024-03-09.tar.bz2" -o .tools/asr-tmp/asr.tar.bz2
+  tar -xjf .tools/asr-tmp/asr.tar.bz2 -C .tools/asr-tmp
+  find .tools/asr-tmp -type f \( -name "*.onnx" -o -name "tokens.txt" \) -exec cp {} .tools/asr-model/ \;
+fi
+if [[ ! -f ".tools/tts-model/tokens.txt" ]]; then
+  echo "Downloading bundled TTS model..."
+  mkdir -p .tools/tts-tmp .tools/tts-model
+  curl -sL "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-icefall-zh-aishell3.tar.bz2" -o .tools/tts-tmp/tts.tar.bz2
+  tar -xjf .tools/tts-tmp/tts.tar.bz2 -C .tools/tts-tmp
+  find .tools/tts-tmp -type f \( -name "*.onnx" -o -name "tokens.txt" -o -name "lexicon.txt" -o -name "*.fst" \) -exec cp {} .tools/tts-model/ \;
+fi
+
+rm -rf launcher-app/build/classes launcher-app/build/dex launcher-app/build/native launcher-app/build/assets
+mkdir -p launcher-app/build/classes launcher-app/build/dex launcher-app/build/native/lib/arm64-v8a launcher-app/build/assets/voice-models/kws launcher-app/build/assets/voice-models/asr launcher-app/build/assets/voice-models/tts dist .keys
+
+cp -R launcher-app/assets/* launcher-app/build/assets/
+cp .tools/kws-model/*int8*.onnx .tools/kws-model/decoder*.onnx .tools/kws-model/tokens.txt launcher-app/build/assets/voice-models/kws/
+cp .tools/asr-model/* launcher-app/build/assets/voice-models/asr/
+cp .tools/tts-model/* launcher-app/build/assets/voice-models/tts/
 
 SOURCES=$(find launcher-app/src -name '*.java')
 javac -encoding UTF-8 -source 8 -target 8 -cp "$ANDROID_JAR:$SHERPA_JAR:$KOTLIN_JAR" -d launcher-app/build/classes $SOURCES
 CLASSES=$(find launcher-app/build/classes -name '*.class')
 java -cp "$D8_JAR" com.android.tools.r8.D8 --min-api 26 --lib "$ANDROID_JAR" --output launcher-app/build/dex $CLASSES "$SHERPA_JAR" "$KOTLIN_JAR"
 
-"$AAPT_BIN" package -f -M launcher-app/AndroidManifest.xml -S launcher-app/res -A launcher-app/assets -I "$ANDROID_JAR" -F launcher-app/build/unsigned.apk
+"$AAPT_BIN" package -f -M launcher-app/AndroidManifest.xml -S launcher-app/res -A launcher-app/build/assets -I "$ANDROID_JAR" -F launcher-app/build/unsigned.apk
 cp "$SHERPA_SO" launcher-app/build/native/lib/arm64-v8a/libsherpa-onnx-jni.so
 jar uf launcher-app/build/unsigned.apk -C launcher-app/build/dex classes.dex
 jar uf launcher-app/build/unsigned.apk -C launcher-app/build/native lib

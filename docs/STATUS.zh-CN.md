@@ -5,7 +5,7 @@
 版本 1.8.8，包名 `com.benbenyu.btquicklaunch`。目标设备：一加 7T（Android 11、Magisk）。
 
 ## 未发布改动（语音助手与 MCP）
-- **内置语音助手（`VoiceAssistantService`、`WakeWordEngine`、`OfflineAsrEngine`、`VoiceOverlayPanel`）**：新增适配 Android 11 `microphone` 前台服务的语音助手链路，集成离线 `sherpa-onnx` 唤醒词引擎（支持应用内一键下载约 14 MB 中文 Zipformer 模型与自定义 `keywords.txt`）、离线 `sherpa-onnx` Paraformer 中文小模型语音识别（约 74 MB，不依赖系统 `SpeechRecognizer`）、`TextToSpeech` 语音播报，以及悬浮／桌面简洁状态卡片。
+- **内置语音助手（`VoiceAssistantService`、`WakeWordEngine`、`OfflineAsrEngine`、`OfflineTtsEngine`、`BundledVoiceAssets`、`VoiceOverlayPanel`）**：新增适配 Android 11 `microphone` 前台服务的全内置离线语音助手链路，将 `sherpa-onnx` 中文唤醒词、Paraformer 中文小模型语音识别及 VITS 中文语音合成模型全部打包进 APK `assets` 并在首次启动时自动释放，新设备安装即可免下载离线使用，同时支持悬浮／桌面简洁状态卡片。
 - **语音启动本机应用（`LocalAgentTools`）**：支持端侧毫秒级直达指令（打开桌面应用位或本机已安装应用、清理后台、回到桌面），完整复用 `MainActivity` 代理检查与 `ButtonService` 自动语音入口；同时也作为本地 Tool 暴露给云端 Agent。
 - **火山方舟豆包 Agent 与 MCP（`ArkAgentClient`、`McpClient`、`VoiceAssistantSettingsUi`）**：实现基于火山方舟豆包（OpenAI 兼容 Tool Calling 协议）的多轮推理调度引擎，支持配置多个远程 MCP Server（兼容 Streamable HTTP 与 Legacy HTTP+SSE 的 `initialize`、`tools/list`、`tools/call`）与连通性测试，并纳入 `ConfigBackup` 备份校验。
 - **验证情况**：已完成带 `libsherpa-onnx-jni.so` 的 `dist/BT-QuickLaunch-v1.8.8.apk` 打包签名，并通过本地 JVM 测试（`VoiceAssistantChecks`、`SmsBarkChecks`）；Android 11 真机唤醒与云端联调待部署实机验证。
