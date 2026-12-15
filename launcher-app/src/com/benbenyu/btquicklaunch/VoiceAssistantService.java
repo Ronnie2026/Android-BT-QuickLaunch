@@ -43,6 +43,8 @@ public class VoiceAssistantService extends Service {
   static final String EXTRA_QUERY_TEXT = "query_text";
 
   static final String BROADCAST_STATE = "com.benbenyu.btquicklaunch.VOICE_STATE";
+  static final String BROADCAST_LEVEL = "com.benbenyu.btquicklaunch.VOICE_LEVEL";
+  static final String EXTRA_AUDIO_LEVEL = "audio_level";
   static final String EXTRA_STATUS = "status";
   static final String EXTRA_USER_TEXT = "user_text";
   static final String EXTRA_TOOL_TEXT = "tool_text";
@@ -78,6 +80,7 @@ public class VoiceAssistantService extends Service {
   private String lastUser = "";
   private String lastTool = "";
   private String lastReply = "";
+  private long lastLevelBroadcastAt = 0L;
   private final Runnable autoHideTask = this::hideUiAndResumeKws;
 
   static void syncServiceState(Context c) {
@@ -389,6 +392,8 @@ public class VoiceAssistantService extends Service {
           }
           double rms = Math.sqrt(sumSq / read);
           if (rms > maxRms) maxRms = rms;
+          float level = (float) Math.max(0.08, Math.min(1.0, (rms - 40.0) / 1200.0));
+          publishAudioLevel(level);
           if (!speechStarted && asrChunks <= 3) {
             noiseFloor = Math.max(40.0, Math.min(350.0, (noiseFloor + rms) * 0.5));
           }
@@ -583,9 +588,11 @@ public class VoiceAssistantService extends Service {
       return;
     }
     if (OfflineTtsEngine.isModelReady(this)) {
+      publishAudioLevel(0.45f);
       ttsPool.execute(
           () -> {
             offlineTts.speakBlocking(VoiceAssistantService.this, text);
+            publishAudioLevel(0.10f);
             scheduleAutoHide(3500);
           });
       return;
@@ -649,6 +656,20 @@ public class VoiceAssistantService extends Service {
       } catch (Throwable ignored) {
       }
       screenWakeLock = null;
+    }
+  }
+
+  private void publishAudioLevel(float level) {
+    if (VoiceAssistantConfig.isOverlayEnabled(prefs) && overlay != null) {
+      overlay.setAudioLevel(level);
+    }
+    long now = SystemClock.elapsedRealtime();
+    if (now - lastLevelBroadcastAt >= 70L) {
+      lastLevelBroadcastAt = now;
+      Intent bc = new Intent(BROADCAST_LEVEL);
+      bc.setPackage(getPackageName());
+      bc.putExtra(EXTRA_AUDIO_LEVEL, level);
+      sendBroadcast(bc);
     }
   }
 

@@ -4,10 +4,13 @@ import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.LinearGradient;
 import android.graphics.Matrix;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.RectF;
+import android.graphics.Shader;
 import android.graphics.SweepGradient;
 import android.graphics.Typeface;
 import android.os.Build;
@@ -24,7 +27,7 @@ import android.widget.TextView;
 
 /**
  * Floating voice assistant status card paired with an Apple Intelligence / Siri-style animated
- * rainbow edge-glow marquee around the screen perimeter.
+ * rainbow edge-glow marquee and a live flowing audio waveform.
  */
 final class VoiceOverlayPanel {
   interface Actions {
@@ -42,6 +45,7 @@ final class VoiceOverlayPanel {
   private boolean glowAttached = false;
 
   private LinearLayout rootView;
+  private SiriWaveformView waveformView;
   private TextView statusText;
   private TextView userText;
   private TextView toolText;
@@ -56,6 +60,14 @@ final class VoiceOverlayPanel {
 
   static boolean canDrawOverlays(Context c) {
     return Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(c);
+  }
+
+  void setAudioLevel(final float level) {
+    main.post(
+        () -> {
+          if (edgeGlowView != null && glowAttached) edgeGlowView.setAudioLevel(level);
+          if (waveformView != null && attached) waveformView.setAudioLevel(level);
+        });
   }
 
   void show(final String status, final String user, final String tool, final String reply) {
@@ -87,6 +99,7 @@ final class VoiceOverlayPanel {
               return;
             }
           }
+          if (waveformView != null) waveformView.startAnim();
           if (status != null) statusText.setText(status);
           updateText(userText, user == null || user.isEmpty() ? null : "你： " + user);
           updateText(toolText, tool == null || tool.isEmpty() ? null : "工具： " + tool);
@@ -97,6 +110,7 @@ final class VoiceOverlayPanel {
   void hide() {
     main.post(
         () -> {
+          if (waveformView != null) waveformView.stopAnim();
           if (attached && wm != null && rootView != null) {
             try {
               wm.removeViewImmediate(rootView);
@@ -183,10 +197,15 @@ final class VoiceOverlayPanel {
     top.addView(closeBtn);
     card.addView(top);
 
+    waveformView = new SiriWaveformView(appContext);
+    LinearLayout.LayoutParams wp = new LinearLayout.LayoutParams(-1, dp(36));
+    wp.topMargin = dp(6);
+    card.addView(waveformView, wp);
+
     userText = new TextView(appContext);
     userText.setTextSize(14);
     userText.setTextColor(0xffd1d1d6);
-    userText.setPadding(0, dp(8), 0, 0);
+    userText.setPadding(0, dp(6), 0, 0);
     userText.setVisibility(View.GONE);
     card.addView(userText);
 
@@ -242,7 +261,7 @@ final class VoiceOverlayPanel {
       0xFF3B82F6, // Blue
       0xFF06B6D4, // Cyan
       0xFFF97316, // Warm Amber
-      0xFFFF2E93  // Loop back to Magenta
+      0xFFFF2E93
     };
 
     private final Paint outerGlowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -253,6 +272,8 @@ final class VoiceOverlayPanel {
     private ValueAnimator animator;
     private float angle = 0f;
     private float pulse = 0f;
+    private float targetLevel = 0.15f;
+    private float smoothLevel = 0.15f;
 
     SiriEdgeGlowView(Context c) {
       super(c);
@@ -270,6 +291,10 @@ final class VoiceOverlayPanel {
           new android.graphics.BlurMaskFilter(2.5f * d, android.graphics.BlurMaskFilter.Blur.NORMAL));
     }
 
+    void setAudioLevel(float level) {
+      this.targetLevel = Math.max(0.08f, Math.min(1.0f, level));
+    }
+
     void startAnim() {
       if (animator != null && animator.isRunning()) return;
       animator = ValueAnimator.ofFloat(0f, 360f);
@@ -279,7 +304,8 @@ final class VoiceOverlayPanel {
       animator.addUpdateListener(
           a -> {
             angle = (float) a.getAnimatedValue();
-            pulse = (float) (0.82 + 0.18 * Math.sin(Math.toRadians(angle * 2f)));
+            smoothLevel += (targetLevel - smoothLevel) * 0.25f;
+            pulse = (float) (0.80 + 0.20 * Math.sin(Math.toRadians(angle * 2f)));
             invalidate();
           });
       animator.start();
@@ -313,14 +339,106 @@ final class VoiceOverlayPanel {
       shader.setLocalMatrix(matrix);
 
       float d = getResources().getDisplayMetrics().density;
+      outerGlowPaint.setStrokeWidth((14f + 12f * smoothLevel) * d);
       float inset = 2f * d;
       float radius = 26f * d;
       rect.set(inset, inset, w - inset, h - inset);
 
-      outerGlowPaint.setAlpha((int) (215 * pulse));
+      outerGlowPaint.setAlpha((int) Math.min(255, (195 + 55 * smoothLevel) * pulse));
       innerCrispPaint.setAlpha(245);
       canvas.drawRoundRect(rect, radius, radius, outerGlowPaint);
       canvas.drawRoundRect(rect, radius, radius, innerCrispPaint);
+    }
+  }
+
+  /** Multi-ribbon flowing Siri-style audio waveform driven by live microphone energy. */
+  static final class SiriWaveformView extends View {
+    private static final int[] WAVE_COLORS = {0xFFFF2E93, 0xFFA855F7, 0xFF3B82F6, 0xFF06B6D4};
+    private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Path path = new Path();
+    private ValueAnimator animator;
+    private float phase = 0f;
+    private float targetLevel = 0.12f;
+    private float smoothLevel = 0.12f;
+
+    SiriWaveformView(Context c) {
+      super(c);
+      paint.setStyle(Paint.Style.STROKE);
+      paint.setStrokeCap(Paint.Cap.ROUND);
+    }
+
+    void setAudioLevel(float level) {
+      this.targetLevel = Math.max(0.08f, Math.min(1.0f, level));
+    }
+
+    void startAnim() {
+      if (animator != null && animator.isRunning()) return;
+      animator = ValueAnimator.ofFloat(0f, (float) (Math.PI * 2.0));
+      animator.setDuration(1200L);
+      animator.setRepeatCount(ValueAnimator.INFINITE);
+      animator.setInterpolator(new LinearInterpolator());
+      animator.addUpdateListener(
+          a -> {
+            phase = (float) a.getAnimatedValue();
+            smoothLevel += (targetLevel - smoothLevel) * 0.25f;
+            invalidate();
+          });
+      animator.start();
+    }
+
+    void stopAnim() {
+      if (animator != null) {
+        animator.cancel();
+        animator = null;
+      }
+    }
+
+    @Override
+    protected void onDraw(Canvas canvas) {
+      super.onDraw(canvas);
+      int w = getWidth();
+      int h = getHeight();
+      if (w <= 0 || h <= 0) return;
+
+      float d = getResources().getDisplayMetrics().density;
+      float cy = h / 2f;
+      float maxAmp = h * 0.42f * (0.20f + 0.80f * smoothLevel);
+
+      for (int layer = 0; layer < 4; layer++) {
+        path.reset();
+        float freq = 2.0f + layer * 0.65f;
+        float layerPhase = phase * (1.0f + layer * 0.35f) + layer * 1.1f;
+        float amp = maxAmp * (1.0f - layer * 0.16f);
+
+        paint.setColor(WAVE_COLORS[layer]);
+        paint.setAlpha(layer == 0 ? 235 : 155);
+        paint.setStrokeWidth((layer == 0 ? 2.4f : 1.7f) * d);
+        if (layer == 0) {
+          paint.setShader(
+              new LinearGradient(
+                  0,
+                  0,
+                  w,
+                  0,
+                  new int[] {0x00FF2E93, 0xFFFF2E93, 0xFF3B82F6, 0xFF06B6D4, 0x0006B6D4},
+                  null,
+                  Shader.TileMode.CLAMP));
+        } else {
+          paint.setShader(null);
+        }
+
+        int steps = 48;
+        for (int i = 0; i <= steps; i++) {
+          float t = i / (float) steps;
+          float x = t * w;
+          // Taper ends smoothly to 0 so edges look like Siri ribbons
+          float env = (float) Math.sin(t * Math.PI);
+          float y = cy + (float) Math.sin(t * Math.PI * 2.0 * freq - layerPhase) * amp * env;
+          if (i == 0) path.moveTo(x, y);
+          else path.lineTo(x, y);
+        }
+        canvas.drawPath(path, paint);
+      }
     }
   }
 }

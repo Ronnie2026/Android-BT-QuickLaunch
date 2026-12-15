@@ -2977,6 +2977,7 @@ public class MainActivity extends Activity {
 
   private LinearLayout desktopVoiceCard;
   private VoiceOverlayPanel.SiriEdgeGlowView desktopGlowView;
+  private VoiceOverlayPanel.SiriWaveformView desktopWaveView;
   private TextView desktopVoiceStatus;
   private TextView desktopVoiceBody;
   private BroadcastReceiver voiceStateReceiver;
@@ -3000,6 +3001,11 @@ public class MainActivity extends Activity {
     desktopVoiceStatus.setTextColor(IosUi.accent(paper));
     desktopVoiceCard.addView(desktopVoiceStatus);
 
+    desktopWaveView = new VoiceOverlayPanel.SiriWaveformView(this);
+    LinearLayout.LayoutParams dwp = new LinearLayout.LayoutParams(-1, dp(34));
+    dwp.topMargin = dp(4);
+    desktopVoiceCard.addView(desktopWaveView, dwp);
+
     desktopVoiceBody = new TextView(this);
     desktopVoiceBody.setTextSize(14);
     desktopVoiceBody.setTextColor(IosUi.textPrimary(paper));
@@ -3018,6 +3024,12 @@ public class MainActivity extends Activity {
         new BroadcastReceiver() {
           @Override
           public void onReceive(Context c, Intent in) {
+            if (VoiceAssistantService.BROADCAST_LEVEL.equals(in.getAction())) {
+              float lvl = in.getFloatExtra(VoiceAssistantService.EXTRA_AUDIO_LEVEL, 0.12f);
+              if (desktopGlowView != null) desktopGlowView.setAudioLevel(lvl);
+              if (desktopWaveView != null) desktopWaveView.setAudioLevel(lvl);
+              return;
+            }
             if (desktopVoiceCard == null) return;
             boolean show =
                 in.getBooleanExtra(VoiceAssistantService.EXTRA_VISIBLE, false)
@@ -3028,6 +3040,7 @@ public class MainActivity extends Activity {
                 desktopGlowView.stopAnim();
                 desktopGlowView.setVisibility(View.GONE);
               }
+              if (desktopWaveView != null) desktopWaveView.stopAnim();
               desktopVoiceCard.setVisibility(View.GONE);
               return;
             }
@@ -3035,6 +3048,7 @@ public class MainActivity extends Activity {
               desktopGlowView.setVisibility(View.VISIBLE);
               desktopGlowView.startAnim();
             }
+            if (desktopWaveView != null) desktopWaveView.startAnim();
             desktopVoiceCard.setVisibility(View.VISIBLE);
             String st = in.getStringExtra(VoiceAssistantService.EXTRA_STATUS);
             String usr = in.getStringExtra(VoiceAssistantService.EXTRA_USER_TEXT);
@@ -3054,7 +3068,9 @@ public class MainActivity extends Activity {
             desktopVoiceBody.setText(sb.toString());
           }
         };
-    registerReceiver(voiceStateReceiver, new IntentFilter(VoiceAssistantService.BROADCAST_STATE));
+    IntentFilter filter = new IntentFilter(VoiceAssistantService.BROADCAST_STATE);
+    filter.addAction(VoiceAssistantService.BROADCAST_LEVEL);
+    registerReceiver(voiceStateReceiver, filter);
     voiceReceiverRegistered = true;
   }
 
