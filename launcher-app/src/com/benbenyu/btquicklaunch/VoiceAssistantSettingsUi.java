@@ -194,6 +194,28 @@ final class VoiceAssistantSettingsUi {
             () -> downloadAsrModel(activity, p, paper, body, parentDialog)));
     kwsCard.addView(IosUi.divider(activity, paper));
     kwsCard.addView(
+        IosUi.switchRow(
+            activity,
+            "个人唤醒词波形比对",
+            VoiceAssistantConfig.isPersonalWakeEnabled(p),
+            paper,
+            null,
+            (v, on) -> {
+              p.edit().putBoolean(VoiceAssistantConfig.PREF_PERSONAL_WAKE_ENABLED, on).apply();
+              reloadServiceIfEnabled(activity, p);
+            }));
+    kwsCard.addView(IosUi.divider(activity, paper));
+    int vpCount = VoiceprintWakeEngine.countTemplates(activity);
+    kwsCard.addView(
+        IosUi.disclosureRow(
+            activity,
+            "录入个人唤醒词（波形模板）",
+            vpCount > 0 ? ("已录入 " + vpCount + " 条样本") : "未录入（建议录 2~3 遍）",
+            paper,
+            false,
+            () -> showPersonalWakeRecorder(activity, p, paper, body, parentDialog)));
+    kwsCard.addView(IosUi.divider(activity, paper));
+    kwsCard.addView(
         IosUi.disclosureRow(
             activity,
             "唤醒词配置 (keywords.txt)",
@@ -595,6 +617,184 @@ final class VoiceAssistantSettingsUi {
             },
             "kws-download")
         .start();
+  }
+
+  private static void showPersonalWakeRecorder(
+      final Activity activity,
+      final SharedPreferences p,
+      final boolean paper,
+      final LinearLayout body,
+      final Dialog parentDialog) {
+    if (!hasMicPermission(activity)) {
+      requestMicPermission(activity);
+      return;
+    }
+    if (VoiceAssistantConfig.isEnabled(p)) {
+      Intent pause = new Intent(activity, VoiceAssistantService.class);
+      pause.setAction(VoiceAssistantService.ACTION_PAUSE_MIC);
+      if (Build.VERSION.SDK_INT >= 26) activity.startForegroundService(pause);
+      else activity.startService(pause);
+    }
+
+    LinearLayout box = new LinearLayout(activity);
+    box.setOrientation(LinearLayout.VERTICAL);
+    box.setPadding(dp(activity, 20), dp(activity, 12), dp(activity, 20), dp(activity, 8));
+
+    final EditText labelEt = makeEdit(activity, "唤醒词名称（如 你好豆包）", "你好豆包", false);
+    box.addView(labelEt);
+
+    final VoiceOverlayPanel.SiriWaveformView wave = new VoiceOverlayPanel.SiriWaveformView(activity);
+    LinearLayout.LayoutParams wp = new LinearLayout.LayoutParams(-1, dp(activity, 48));
+    wp.topMargin = dp(activity, 10);
+    box.addView(wave, wp);
+
+    final TextView infoTv = new TextView(activity);
+    infoTv.setText("当前已录入 " + VoiceprintWakeEngine.countTemplates(activity) + " 条样本。建议同一唤醒词连续录制 2~3 遍以提高个人音色匹配率。");
+    infoTv.setTextSize(13);
+    infoTv.setPadding(0, dp(activity, 8), 0, dp(activity, 8));
+    box.addView(infoTv);
+
+    final boolean[] recording = {false};
+    final TextView recBtn = new TextView(activity);
+    recBtn.setText("开始录制（说完自动停止，约 2 秒）");
+    recBtn.setTextSize(15);
+    recBtn.setTypeface(Typeface.DEFAULT_BOLD);
+    recBtn.setGravity(Gravity.CENTER);
+    recBtn.setTextColor(0xffffffff);
+    recBtn.setBackground(IosUi.roundRect(0xff0a84ff, 12, activity));
+    recBtn.setPadding(dp(activity, 14), dp(activity, 12), dp(activity, 14), dp(activity, 12));
+    box.addView(recBtn);
+
+    recBtn.setOnClickListener(
+        v -> {
+          if (recording[0]) return;
+          recording[0] = true;
+          recBtn.setText("请说出唤醒词…");
+          recBtn.setBackground(IosUi.roundRect(0xffff3b30, 12, activity));
+          wave.startAnim();
+          new Thread(
+                  () -> {
+                    android.media.AudioRecord rec = null;
+                    try {
+                      int sr = 16000;
+                      int minBuf =
+                          android.media.AudioRecord.getMinBufferSize(
+                              sr,
+                              android.media.AudioFormat.CHANNEL_IN_MONO,
+                              android.media.AudioFormat.ENCODING_PCM_16BIT);
+                      int[] srcs = {
+                        android.media.MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                        android.media.MediaRecorder.AudioSource.MIC
+                      };
+                      for (int s : srcs) {
+                        android.media.AudioRecord cand =
+                            new android.media.AudioRecord(
+                                s,
+                                sr,
+                                android.media.AudioFormat.CHANNEL_IN_MONO,
+                                android.media.AudioFormat.ENCODING_PCM_16BIT,
+                                Math.max(minBuf, sr / 2));
+                        if (cand.getState() == android.media.AudioRecord.STATE_INITIALIZED) {
+                          rec = cand;
+                          break;
+                        }
+                        cand.release();
+                      }
+                      if (rec == null) throw new IllegalStateException("麦克风打开失败");
+                      rec.startRecording();
+                      short[] buf = new short[1600]; // 100ms
+                      java.io.ByteArrayOutputStream pcmOut = new java.io.ByteArrayOutputStream();
+                      boolean started = false;
+                      int silent = 0;
+                      for (int c = 0; c < 30; c++) { // up to 3s
+                        int r = rec.read(buf, 0, buf.length);
+                        if (r <= 0) continue;
+                        double sum = 0;
+                        for (int i = 0; i < r; i++) {
+                          sum += buf[i] * (double) buf[i];
+                          pcmOut.write(buf[i] & 0xff);
+                          pcmOut.write((buf[i] >> 8) & 0xff);
+                        }
+                        double rms = Math.sqrt(sum / r);
+                        float lvl = (float) Math.max(0.08, Math.min(1.0, (rms - 40.0) / 1200.0));
+                        MAIN.post(() -> wave.setAudioLevel(lvl));
+                        if (rms >= 95.0) {
+                          started = true;
+                          silent = 0;
+                        } else if (started) {
+                          silent++;
+                          if (silent >= 5) break;
+                        }
+                      }
+                      byte[] bytes = pcmOut.toByteArray();
+                      short[] samples = new short[bytes.length / 2];
+                      for (int i = 0; i < samples.length; i++) {
+                        samples[i] =
+                            (short) ((bytes[i * 2] & 0xff) | ((bytes[i * 2 + 1] & 0xff) << 8));
+                      }
+                      String lbl = labelEt.getText().toString().trim();
+                      VoiceprintWakeEngine.saveTemplate(
+                          activity, lbl.isEmpty() ? "个人唤醒词" : lbl, samples);
+                      int cnt = VoiceprintWakeEngine.countTemplates(activity);
+                      MAIN.post(
+                          () -> {
+                            recording[0] = false;
+                            wave.stopAnim();
+                            recBtn.setText("继续录制下一遍（已存 " + cnt + " 条）");
+                            recBtn.setBackground(IosUi.roundRect(0xff0a84ff, 12, activity));
+                            infoTv.setText("录入成功！当前已存 " + cnt + " 条波形模板。");
+                          });
+                    } catch (Throwable t) {
+                      MAIN.post(
+                          () -> {
+                            recording[0] = false;
+                            wave.stopAnim();
+                            recBtn.setText("重试录制");
+                            recBtn.setBackground(IosUi.roundRect(0xff0a84ff, 12, activity));
+                            infoTv.setText("录制失败：" + t.getMessage());
+                          });
+                    } finally {
+                      if (rec != null) {
+                        try {
+                          rec.stop();
+                        } catch (Throwable ignored) {
+                        }
+                        try {
+                          rec.release();
+                        } catch (Throwable ignored) {
+                        }
+                      }
+                    }
+                  },
+                  "vp-record")
+              .start();
+        });
+
+    new AlertDialog.Builder(activity)
+        .setTitle("录入个人唤醒词（波形模板）")
+        .setView(box)
+        .setPositiveButton(
+            "完成",
+            (d, w) -> {
+              wave.stopAnim();
+              reloadServiceIfEnabled(activity, p);
+              renderContent(activity, p, paper, body, parentDialog);
+            })
+        .setNeutralButton(
+            "清空样本",
+            (d, w) -> {
+              wave.stopAnim();
+              VoiceprintWakeEngine.clearTemplates(activity);
+              Toast.makeText(activity, "已清空个人唤醒词样本", Toast.LENGTH_SHORT).show();
+              reloadServiceIfEnabled(activity, p);
+              renderContent(activity, p, paper, body, parentDialog);
+            })
+        .setOnDismissListener(
+            d -> {
+              wave.stopAnim();
+              reloadServiceIfEnabled(activity, p);
+            })
+        .show();
   }
 
   private static void editWakeWords(

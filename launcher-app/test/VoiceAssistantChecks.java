@@ -16,7 +16,34 @@ public final class VoiceAssistantChecks {
     testConfigAndHeaders();
     testLocalToolsSchema();
     testMcpStreamableHttpRoundTrip();
-    System.out.println("PASS VoiceAssistantConfig, LocalAgentTools, and McpClient Streamable HTTP");
+    testVoiceprintDtwMatching();
+    System.out.println("PASS VoiceAssistantConfig, LocalAgentTools, VoiceprintWakeEngine, and McpClient Streamable HTTP");
+  }
+
+  private static void testVoiceprintDtwMatching() {
+    // Same spectral contour at different speeds/volumes vs different frequency
+    short[] ref = synthToneSeq(new double[] {400, 900, 600}, 12000, 8000);
+    short[] sameDiffSpeed = synthToneSeq(new double[] {400, 900, 600}, 15000, 4000);
+    short[] diffWord = synthToneSeq(new double[] {2200, 350, 2600}, 12000, 8000);
+
+    float[][] fRef = VoiceprintWakeEngine.extractNormalizedFeatures(ref);
+    float[][] fSame = VoiceprintWakeEngine.extractNormalizedFeatures(sameDiffSpeed);
+    float[][] fDiff = VoiceprintWakeEngine.extractNormalizedFeatures(diffWord);
+
+    check(fRef != null && fSame != null && fDiff != null, "features extracted");
+    double dSame = VoiceprintWakeEngine.dtwDistance(fRef, fSame);
+    double dDiff = VoiceprintWakeEngine.dtwDistance(fRef, fDiff);
+    check(dSame < dDiff, "same contour DTW distance (" + dSame + ") < different (" + dDiff + ")");
+  }
+
+  private static short[] synthToneSeq(double[] freqs, int totalSamples, double amp) {
+    short[] out = new short[totalSamples];
+    int seg = totalSamples / freqs.length;
+    for (int i = 0; i < totalSamples; i++) {
+      double f = freqs[Math.min(freqs.length - 1, i / seg)];
+      out[i] = (short) (Math.sin(2.0 * Math.PI * f * i / 16000.0) * amp);
+    }
+    return out;
   }
 
   private static void testConfigAndHeaders() throws Exception {

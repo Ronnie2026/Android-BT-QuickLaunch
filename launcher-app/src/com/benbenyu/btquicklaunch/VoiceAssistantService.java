@@ -38,6 +38,7 @@ public class VoiceAssistantService extends Service {
   static final String ACTION_START = "com.benbenyu.btquicklaunch.VOICE_START";
   static final String ACTION_STOP = "com.benbenyu.btquicklaunch.VOICE_STOP";
   static final String ACTION_RELOAD = "com.benbenyu.btquicklaunch.VOICE_RELOAD";
+  static final String ACTION_PAUSE_MIC = "com.benbenyu.btquicklaunch.VOICE_PAUSE_MIC";
   static final String ACTION_TRIGGER = "com.benbenyu.btquicklaunch.VOICE_TRIGGER";
   static final String ACTION_TEXT_QUERY = "com.benbenyu.btquicklaunch.VOICE_TEXT_QUERY";
   static final String EXTRA_QUERY_TEXT = "query_text";
@@ -62,6 +63,7 @@ public class VoiceAssistantService extends Service {
   private final ExecutorService agentPool = Executors.newSingleThreadExecutor();
   private final ExecutorService ttsPool = Executors.newSingleThreadExecutor();
   private final WakeWordEngine kws = new WakeWordEngine();
+  private final VoiceprintWakeEngine voiceprintWake = new VoiceprintWakeEngine();
   private final OfflineAsrEngine offlineAsr = new OfflineAsrEngine();
   private final OfflineTtsEngine offlineTts = new OfflineTtsEngine();
 
@@ -142,6 +144,10 @@ public class VoiceAssistantService extends Service {
     }
     if (ACTION_RELOAD.equals(action)) {
       restartAudioLoop();
+      return START_STICKY;
+    }
+    if (ACTION_PAUSE_MIC.equals(action)) {
+      stopAudioLoop();
       return START_STICKY;
     }
     if (ACTION_TRIGGER.equals(action)) {
@@ -300,6 +306,11 @@ public class VoiceAssistantService extends Service {
   private void unifiedAudioLoop() {
     boolean kwsEnabled =
         VoiceAssistantConfig.isWakeWordEnabled(prefs) && kws.init(this, prefs);
+    boolean vpEnabled =
+        VoiceAssistantConfig.isWakeWordEnabled(prefs)
+            && VoiceAssistantConfig.isPersonalWakeEnabled(prefs)
+            && voiceprintWake.load(this) > 0;
+    float vpMaxDist = VoiceAssistantConfig.getPersonalWakeDist(prefs);
     offlineAsr.ensureInit(this);
 
     int sampleRate = 16000;
@@ -349,6 +360,11 @@ public class VoiceAssistantService extends Service {
       double noiseFloor = 80.0;
       double maxRms = 0.0;
 
+      ByteArrayOutputStream vpPcm = new ByteArrayOutputStream();
+      boolean vpActive = false;
+      int vpSilent = 0;
+      int vpChunks = 0;
+
       while (running) {
         int read = recorder.read(chunk, 0, chunk.length);
         if (read <= 0) {
@@ -363,12 +379,56 @@ public class VoiceAssistantService extends Service {
           silentChunks = 0;
           asrChunks = 0;
           maxRms = 0.0;
+          String triggered = "";
           if (kwsEnabled) {
-            String hit = kws.acceptAudio(chunk, read);
-            if (!hit.isEmpty()) {
-              AppLog.write("KWS_TRIGGERED keyword=" + hit, null);
-              main.post(() -> enterAsrSession("已唤醒: " + hit));
+            triggered = kws.acceptAudio(chunk, read);
+          }
+          if (triggered.isEmpty() && vpEnabled) {
+            double sumSq = 0;
+            for (int i = 0; i < read; i++) sumSq += chunk[i] * (double) chunk[i];
+            double rms = Math.sqrt(sumSq / read);
+            if (rms >= 85.0) {
+              if (!vpActive) {
+                vpActive = true;
+                vpPcm.reset();
+                vpChunks = 0;
+              }
+              vpSilent = 0;
+            } else if (vpActive) {
+              vpSilent++;
             }
+            if (vpActive) {
+              for (int i = 0; i < read; i++) {
+                vpPcm.write(chunk[i] & 0xff);
+                vpPcm.write((chunk[i] >> 8) & 0xff);
+              }
+              vpChunks++;
+              if (vpSilent >= 3 || vpChunks >= 22) {
+                byte[] segBytes = vpPcm.toByteArray();
+                vpPcm.reset();
+                vpActive = false;
+                vpSilent = 0;
+                vpChunks = 0;
+                if (segBytes.length >= 6400) {
+                  short[] seg = new short[segBytes.length / 2];
+                  for (int i = 0; i < seg.length; i++) {
+                    seg[i] =
+                        (short) ((segBytes[i * 2] & 0xff) | ((segBytes[i * 2 + 1] & 0xff) << 8));
+                  }
+                  triggered = voiceprintWake.match(seg, vpMaxDist);
+                }
+              }
+            }
+          } else {
+            vpPcm.reset();
+            vpActive = false;
+            vpSilent = 0;
+            vpChunks = 0;
+          }
+          if (!triggered.isEmpty()) {
+            final String hit = triggered;
+            AppLog.write("KWS_TRIGGERED keyword=" + hit, null);
+            main.post(() -> enterAsrSession("已唤醒: " + hit));
           }
           continue;
         }

@@ -18,6 +18,8 @@ final class VoiceAssistantConfig {
   static final String PREF_WAKE_WORD_ENABLED = "va_wake_word_enabled";
   static final String PREF_WAKE_WORDS = "va_wake_words";
   static final String PREF_KWS_THRESHOLD = "va_kws_threshold"; // 1..100 -> 0.10..1.00
+  static final String PREF_PERSONAL_WAKE_ENABLED = "va_personal_wake_enabled";
+  static final String PREF_PERSONAL_WAKE_DIST = "va_personal_wake_dist"; // 25..75 -> 0.25..0.75
   static final String PREF_ARK_ENDPOINT = "va_ark_endpoint";
   static final String PREF_ARK_API_KEY = "va_ark_api_key";
   static final String PREF_ARK_MODEL = "va_ark_model";
@@ -108,6 +110,15 @@ final class VoiceAssistantConfig {
 
   static float getKwsThreshold(SharedPreferences p) {
     int pct = Math.max(10, Math.min(95, p.getInt(PREF_KWS_THRESHOLD, 25)));
+    return pct / 100f;
+  }
+
+  static boolean isPersonalWakeEnabled(SharedPreferences p) {
+    return p.getBoolean(PREF_PERSONAL_WAKE_ENABLED, true);
+  }
+
+  static float getPersonalWakeDist(SharedPreferences p) {
+    int pct = Math.max(25, Math.min(75, p.getInt(PREF_PERSONAL_WAKE_DIST, 42)));
     return pct / 100f;
   }
 
