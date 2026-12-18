@@ -33,8 +33,7 @@ final class ProxyGuard {
   static final List<String> OVERSEAS =
       Arrays.asList(
           "com.openai.chatgpt",
-          "ai.x.grok",
-          "ai.x.grok.bot",
+          "com.anthropic.claude",
           "com.google.android.apps.bard");
   static final int[] LOCAL_PORTS = {7890, 7891};
 

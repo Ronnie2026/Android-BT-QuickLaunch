@@ -691,15 +691,25 @@ public class ButtonService extends AccessibilityService {
   Map<Integer, Set<Integer>> held = new HashMap<>();
   Map<Integer, long[]> taps = new HashMap<>();
   Set<Integer> chords = new HashSet<>();
+  final Set<Integer> middleLongPressed = new HashSet<>();
+  final Map<Integer, Runnable> middleLongPressTasks = new HashMap<>();
 
   public void onAccessibilityEvent(AccessibilityEvent e) {
     if (voiceUntil > android.os.SystemClock.elapsedRealtime()) voice();
   }
 
   public void onInterrupt() {
+    for (Runnable r : middleLongPressTasks.values()) handler.removeCallbacks(r);
+    middleLongPressTasks.clear();
+    middleLongPressed.clear();
     held.clear();
     taps.clear();
     chords.clear();
+  }
+
+  private void cancelMiddleLongPress(int deviceId) {
+    Runnable pending = middleLongPressTasks.remove(deviceId);
+    if (pending != null) handler.removeCallbacks(pending);
   }
 
   public boolean onKeyEvent(KeyEvent e) {
@@ -718,14 +728,41 @@ public class ButtonService extends AccessibilityService {
       if (e.getRepeatCount() > 0) return true;
       keys.add(k);
       if (keys.size() == 3 && !chords.contains(id)) {
+        cancelMiddleLongPress(id);
+        middleLongPressed.remove(id);
         chords.add(id);
         Arrays.fill(last, 0);
         fire(3);
+      } else if (k == 1 && keys.size() == 1 && !chords.contains(id)) {
+        cancelMiddleLongPress(id);
+        middleLongPressed.remove(id);
+        Runnable task =
+            () -> {
+              middleLongPressTasks.remove(id);
+              Set<Integer> cur = held.get(id);
+              if (cur != null && cur.contains(1) && cur.size() == 1 && !chords.contains(id)) {
+                middleLongPressed.add(id);
+                last[1] = 0;
+                AppLog.write("HID_LONG_PRESS key=2", null);
+                VoiceAssistantService.triggerListening(ButtonService.this);
+              }
+            };
+        middleLongPressTasks.put(id, task);
+        handler.postDelayed(task, 450L);
+      } else {
+        cancelMiddleLongPress(id);
       }
       return true;
     }
     if (e.getAction() == KeyEvent.ACTION_UP) {
       keys.remove(k);
+      if (k == 1) {
+        cancelMiddleLongPress(id);
+        if (middleLongPressed.remove(id)) {
+          last[1] = 0;
+          return true;
+        }
+      }
       if (chords.contains(id)) {
         if (keys.isEmpty()) chords.remove(id);
         return true;

@@ -137,6 +137,7 @@ public class StatusGlyph extends View {
       canvas.drawLine(18f, 21f, 14.5f, 25.5f, p);
       canvas.drawLine(18f, 21f, 21.5f, 25.5f, p);
     } else if (type == 6) {
+      p.setColor(0xffffffff);
       canvas.drawRoundRect(13.5f, 7f, 22.5f, 20f, 4.5f, 4.5f, p);
       canvas.drawArc(new RectF(10f, 12f, 26f, 24.5f), 0f, 180f, false, p);
       canvas.drawLine(18f, 24.5f, 18f, 29f, p);

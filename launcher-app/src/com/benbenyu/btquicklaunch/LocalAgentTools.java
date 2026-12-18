@@ -6,9 +6,12 @@ import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.media.AudioManager;
 import android.os.BatteryManager;
 import java.util.List;
 import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -21,9 +24,9 @@ final class LocalAgentTools {
   static final String EXTRA_VOICE_PKG = "voice_launch_pkg";
   static final String EXTRA_VOICE_AUTO_SPEAK = "voice_launch_auto_speak";
 
-  private static final String[] DEFAULT_NAMES = {"豆包", "Grok", "Gemini", "ChatGPT"};
+  private static final String[] DEFAULT_NAMES = {"豆包", "Claude", "高德地图", "ChatGPT"};
   private static final String[] DEFAULT_PKGS = {
-    "com.larus.nova", "ai.x.grok", "com.google.android.apps.bard", "com.openai.chatgpt"
+    "com.larus.nova", "com.anthropic.claude", "com.autonavi.minimap", "com.openai.chatgpt"
   };
 
   static final class DirectResult {
@@ -36,39 +39,143 @@ final class LocalAgentTools {
     }
   }
 
-  /** Fast-path matching for deterministic local launcher commands without hitting cloud LLM. */
+  /**
+   * Multi-strategy local NLU fast-path for deterministic device controls (apps, volume, lock
+   * screen, memory clean, home) with 0ms latency and zero cloud tokens. Unmatched utterances fall
+   * through to cloud LLM + MCP.
+   */
   static DirectResult tryLocalDirectCommand(Context c, String utterance) {
     if (utterance == null) return new DirectResult(false, "");
     String raw = utterance.trim();
     if (raw.isEmpty()) return new DirectResult(false, "");
-    String norm = raw.toLowerCase(Locale.ROOT).replaceAll("[\\s，。！？,.!?]+", "");
+    String norm = normalizeUtterance(raw);
+    if (norm.isEmpty()) return new DirectResult(false, "");
 
-    if (norm.equals("回到桌面") || norm.equals("回桌面") || norm.equals("返回桌面") || norm.equals("主页")) {
+    // 1. Home / Back to launcher
+    if (matchesAny(norm, "回到桌面", "回桌面", "返回桌面", "主屏幕", "主页", "桌面")) {
       goHome(c);
       return new DirectResult(true, "已回到桌面");
     }
-    if (norm.equals("清理后台") || norm.equals("清后台") || norm.equals("关闭后台") || norm.equals("杀后台")) {
+
+    // 2. Clean background / memory
+    if (matchesAny(norm, "清理后台", "清后台", "关闭后台", "杀后台", "清理内存", "清内存", "释放内存")) {
       cleanBackground(c);
       return new DirectResult(true, "正在清理后台应用");
     }
 
-    if (norm.startsWith("打开") || norm.startsWith("启动") || norm.startsWith("进入")) {
-      String target = norm.substring(2);
-      if (!target.isEmpty() && target.length() <= 16) {
-        int slot = matchSlot(c.getSharedPreferences("home", 0), target);
-        if (slot >= 0) {
-          String appName = slotName(c.getSharedPreferences("home", 0), slot);
-          launchSlot(c, slot);
-          return new DirectResult(true, "正在打开" + appName);
-        }
-        String pkg = findInstalledAppByName(c, target);
-        if (pkg != null) {
-          launchPackage(c, pkg, false);
-          return new DirectResult(true, "正在打开" + target);
-        }
+    // 3. Lock screen / sleep
+    if (matchesAny(norm, "锁屏", "锁定屏幕", "关闭屏幕", "关屏", "息屏", "熄屏", "屏幕关", "休眠")) {
+      boolean ok = lockScreen();
+      return new DirectResult(true, ok ? "已锁屏" : "锁屏需要 Root 权限");
+    }
+
+    // 4. Volume control (mute / unmute / set percent / up / down)
+    DirectResult volResult = tryLocalVolumeCommand(c, norm);
+    if (volResult != null) return volResult;
+
+    // 5. Launch app (supports "打开高德", "把高德打开", "启动第二个应用", etc.)
+    String target = extractAppTarget(norm);
+    if (target != null && !target.isEmpty() && target.length() <= 20) {
+      int slot = matchSlot(c.getSharedPreferences("home", 0), target);
+      if (slot >= 0) {
+        String appName = slotName(c.getSharedPreferences("home", 0), slot);
+        launchSlot(c, slot);
+        return new DirectResult(true, "正在打开" + appName);
+      }
+      String pkg = findInstalledAppByName(c, target);
+      if (pkg != null) {
+        launchPackage(c, pkg, false);
+        return new DirectResult(true, "正在打开" + target);
       }
     }
     return new DirectResult(false, "");
+  }
+
+  private static String normalizeUtterance(String raw) {
+    String s = raw.toLowerCase(Locale.ROOT).replaceAll("[\\s，。！？,.!?、~～]+", "");
+    // Strip common polite filler prefixes/suffixes iteratively
+    String[] prefixes = {"请", "帮我", "帮忙", "麻烦", "给我", "能否", "可以", "把"};
+    boolean changed = true;
+    while (changed) {
+      changed = false;
+      for (String p : prefixes) {
+        if (s.startsWith(p) && s.length() > p.length()) {
+          s = s.substring(p.length());
+          changed = true;
+        }
+      }
+    }
+    String[] suffixes = {"好吗", "谢谢", "可以吗", "吧", "啊", "呀", "呢", "一下", "一点", "一点点"};
+    changed = true;
+    while (changed) {
+      changed = false;
+      for (String suf : suffixes) {
+        if (s.endsWith(suf) && s.length() > suf.length()) {
+          s = s.substring(0, s.length() - suf.length());
+          changed = true;
+        }
+      }
+    }
+    return s;
+  }
+
+  private static boolean matchesAny(String norm, String... candidates) {
+    for (String c : candidates) {
+      if (norm.equals(c)) return true;
+    }
+    return false;
+  }
+
+  private static DirectResult tryLocalVolumeCommand(Context c, String norm) {
+    if (matchesAny(norm, "静音", "声音关掉", "关闭声音", "别出声", "消音")) {
+      return new DirectResult(true, adjustVolume(c, "mute", -1));
+    }
+    if (matchesAny(norm, "取消静音", "恢复声音", "打开声音", "开启声音")) {
+      return new DirectResult(true, adjustVolume(c, "unmute", -1));
+    }
+    boolean mentionsVolume =
+        norm.contains("音量") || norm.contains("声音") || norm.contains("媒体音量");
+    if (!mentionsVolume) return null;
+
+    Matcher pctMatcher = Pattern.compile("(\\d{1,3})").matcher(norm);
+    if (pctMatcher.find()
+        && (norm.contains("到") || norm.contains("为") || norm.contains("成") || norm.contains("设"))) {
+      int pct = Integer.parseInt(pctMatcher.group(1));
+      return new DirectResult(true, adjustVolume(c, "set", pct));
+    }
+    if (norm.contains("大")
+        || norm.contains("高")
+        || norm.contains("加")
+        || norm.contains("升")
+        || norm.contains("响")
+        || norm.contains("太小")
+        || norm.contains("听不清")) {
+      return new DirectResult(true, adjustVolume(c, "up", -1));
+    }
+    if (norm.contains("小")
+        || norm.contains("低")
+        || norm.contains("减")
+        || norm.contains("降")
+        || norm.contains("轻")
+        || norm.contains("太大")
+        || norm.contains("太吵")) {
+      return new DirectResult(true, adjustVolume(c, "down", -1));
+    }
+    return null;
+  }
+
+  private static String extractAppTarget(String norm) {
+    String[] verbs = {"打开", "启动", "进入", "开启", "运行"};
+    for (String v : verbs) {
+      if (norm.startsWith(v)) {
+        String rest = norm.substring(v.length());
+        return rest.endsWith("打开") ? rest.substring(0, rest.length() - 2) : rest;
+      }
+      if (norm.endsWith(v) && norm.length() > v.length()) {
+        return norm.substring(0, norm.length() - v.length());
+      }
+    }
+    return null;
   }
 
   static JSONArray buildToolDefinitions() throws Exception {
@@ -77,7 +184,7 @@ final class LocalAgentTools {
     tools.put(
         toolDef(
             "launch_desktop_app",
-            "启动手机桌面或本机已安装的指定应用（如豆包、ChatGPT、Gemini、Grok、导航或音乐等）。",
+            "启动手机桌面或本机已安装的指定应用（如豆包、ChatGPT、高德地图、导航或音乐等）。",
             new JSONObject()
                 .put("type", "object")
                 .put(
@@ -109,6 +216,33 @@ final class LocalAgentTools {
 
     tools.put(
         toolDef(
+            "adjust_volume",
+            "调节手机媒体音量：支持调大(up)、调小(down)、静音(mute)、取消静音(unmute)或设置音量百分比(set)。",
+            new JSONObject()
+                .put("type", "object")
+                .put(
+                    "properties",
+                    new JSONObject()
+                        .put(
+                            "action",
+                            new JSONObject()
+                                .put("type", "string")
+                                .put("enum", new JSONArray().put("up").put("down").put("mute").put("unmute").put("set")))
+                        .put(
+                            "percent",
+                            new JSONObject()
+                                .put("type", "integer")
+                                .put("description", "仅 action=set 时使用，0 到 100")))
+                .put("required", new JSONArray().put("action"))));
+
+    tools.put(
+        toolDef(
+            "lock_screen",
+            "立即锁屏并熄灭手机屏幕。",
+            new JSONObject().put("type", "object").put("properties", new JSONObject())));
+
+    tools.put(
+        toolDef(
             "get_device_status",
             "获取当前车载终端设备状态，包括桌面四个应用位配置、手机电量、网络和代理状态。",
             new JSONObject().put("type", "object").put("properties", new JSONObject())));
@@ -120,6 +254,8 @@ final class LocalAgentTools {
     return "launch_desktop_app".equals(name)
         || "clean_background".equals(name)
         || "go_home".equals(name)
+        || "adjust_volume".equals(name)
+        || "lock_screen".equals(name)
         || "get_device_status".equals(name);
   }
 
@@ -153,6 +289,14 @@ final class LocalAgentTools {
       if ("go_home".equals(name)) {
         goHome(c);
         return "已返回 BT QuickLaunch 桌面";
+      }
+      if ("adjust_volume".equals(name)) {
+        String action = args == null ? "up" : args.optString("action", "up");
+        int pct = args == null ? -1 : args.optInt("percent", -1);
+        return adjustVolume(c, action, pct);
+      }
+      if ("lock_screen".equals(name)) {
+        return lockScreen() ? "已锁屏" : "锁屏失败：需要 Root 权限";
       }
       if ("get_device_status".equals(name)) {
         return buildDeviceStatusJson(c).toString();
@@ -194,9 +338,10 @@ final class LocalAgentTools {
         return i;
       if (pkg.contains("larus.nova") && (targetNorm.contains("豆包") || targetNorm.contains("doubao")))
         return i;
+      if (pkg.contains("anthropic.claude") && (targetNorm.contains("claude") || targetNorm.contains("克劳德")))
+        return i;
       if (pkg.contains("bard") && (targetNorm.contains("gemini") || targetNorm.contains("杰米尼")))
         return i;
-      if (pkg.contains("grok") && targetNorm.contains("grok")) return i;
     }
     return -1;
   }
@@ -237,6 +382,53 @@ final class LocalAgentTools {
     Intent in = new Intent(c, MainActivity.class);
     in.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
     c.startActivity(in);
+  }
+
+  private static String adjustVolume(Context c, String action, int percent) {
+    AudioManager am = (AudioManager) c.getSystemService(Context.AUDIO_SERVICE);
+    if (am == null) return "无法获取音频服务";
+    int stream = AudioManager.STREAM_MUSIC;
+    int max = am.getStreamMaxVolume(stream);
+    int cur = am.getStreamVolume(stream);
+    if ("mute".equals(action)) {
+      am.adjustStreamVolume(stream, AudioManager.ADJUST_MUTE, AudioManager.FLAG_SHOW_UI);
+      return "已静音";
+    }
+    if ("unmute".equals(action)) {
+      am.adjustStreamVolume(stream, AudioManager.ADJUST_UNMUTE, AudioManager.FLAG_SHOW_UI);
+      return "已恢复声音";
+    }
+    if ("set".equals(action) && percent >= 0) {
+      int clamped = Math.max(0, Math.min(100, percent));
+      int target = Math.round(max * (clamped / 100f));
+      am.setStreamVolume(stream, target, AudioManager.FLAG_SHOW_UI);
+      return "音量已调至 " + clamped + "%";
+    }
+    if ("down".equals(action)) {
+      int step = Math.max(1, max / 8);
+      int next = Math.max(0, cur - step);
+      am.setStreamVolume(stream, next, AudioManager.FLAG_SHOW_UI);
+      int pct = max > 0 ? Math.round(next * 100f / max) : 0;
+      return "音量已调小至 " + pct + "%";
+    }
+    int step = Math.max(1, max / 8);
+    int next = Math.min(max, cur + step);
+    am.setStreamVolume(stream, next, AudioManager.FLAG_SHOW_UI);
+    int pct = max > 0 ? Math.round(next * 100f / max) : 0;
+    return "音量已调大至 " + pct + "%";
+  }
+
+  private static boolean lockScreen() {
+    try {
+      Process p = new ProcessBuilder("su", "-c", "input keyevent KEYCODE_SLEEP").start();
+      if (!p.waitFor(3, java.util.concurrent.TimeUnit.SECONDS)) {
+        p.destroy();
+        return false;
+      }
+      return p.exitValue() == 0;
+    } catch (Throwable t) {
+      return false;
+    }
   }
 
   private static String findInstalledAppByName(Context c, String query) {

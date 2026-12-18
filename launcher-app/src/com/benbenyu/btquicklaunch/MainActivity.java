@@ -689,6 +689,10 @@ public class MainActivity extends Activity {
   public boolean dispatchTouchEvent(android.view.MotionEvent e){if(e.getActionMasked()==android.view.MotionEvent.ACTION_DOWN&&idlePower!=null)idlePower.activity("touch");return super.dispatchTouchEvent(e);}
   FrameLayout createDesktopSlotCell(final int n, boolean portrait) {
     FrameLayout cell = new FrameLayout(this);
+    if (n < 4 && get(n, "pkg", pkgs[n]).trim().isEmpty()) {
+      cell.setVisibility(View.GONE);
+      return cell;
+    }
     ImageView icon = n < 4 ? new CircularIconView(this) : new ImageView(this);
     icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
     icon.setContentDescription(n == 4 ? "清后台" : get(n, "name", names[n]));
@@ -747,7 +751,7 @@ public class MainActivity extends Activity {
     if (!portrait) {
       LinearLayout row = new LinearLayout(this);
       row.setGravity(Gravity.CENTER);
-      row.setPadding(dp(16), dp(52), dp(16), dp(12));
+      row.setPadding(dp(16), dp(52), dp(16), dp(76));
       root.addView(row, new FrameLayout.LayoutParams(-1, -1));
       for (int i = 0; i < 5; i++) {
         row.addView(createDesktopSlotCell(i, false), new LinearLayout.LayoutParams(0, -1, 1));
@@ -756,7 +760,7 @@ public class MainActivity extends Activity {
       LinearLayout col = new LinearLayout(this);
       col.setOrientation(LinearLayout.VERTICAL);
       col.setGravity(Gravity.CENTER);
-      col.setPadding(dp(20), dp(96), dp(20), dp(28));
+      col.setPadding(dp(20), dp(96), dp(20), dp(84));
       root.addView(col, new FrameLayout.LayoutParams(-1, -1));
       for (int r = 0; r < 2; r++) {
         LinearLayout line = new LinearLayout(this);
@@ -903,8 +907,39 @@ public class MainActivity extends Activity {
     if (battery != null) batteryReceiver.onReceive(this, battery);
     updateBluetooth();
     updateAccessibilityBadge();
+
+    LinearLayout voiceBar = new LinearLayout(this);
+    voiceBar.setOrientation(LinearLayout.HORIZONTAL);
+    voiceBar.setGravity(Gravity.CENTER);
+    voiceBar.setBackground(IosUi.roundRect(0xffff8a2b, 24, this));
+    voiceBar.setPadding(dp(20), 0, dp(22), 0);
+    voiceBar.setContentDescription("长按唤醒语音助手");
+    StatusGlyph micGlyph = new StatusGlyph(this, 6);
+    micGlyph.paper = false;
+    LinearLayout.LayoutParams micLp = new LinearLayout.LayoutParams(dp(24), dp(24));
+    micLp.rightMargin = dp(8);
+    voiceBar.addView(micGlyph, micLp);
+    TextView micLabel = new TextView(this);
+    micLabel.setText("长按说话");
+    micLabel.setTextSize(15);
+    micLabel.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+    micLabel.setTextColor(Color.WHITE);
+    voiceBar.addView(micLabel);
+    FrameLayout.LayoutParams vbLp =
+        new FrameLayout.LayoutParams(dp(portrait ? 240 : 280), dp(48), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+    vbLp.bottomMargin = dp(portrait ? 20 : 16);
+    root.addView(voiceBar, vbLp);
+
     View idleShade=new View(this);idleShade.setBackgroundColor(Color.BLACK);idleShade.setAlpha(0f);idleShade.setClickable(false);root.addView(idleShade,new FrameLayout.LayoutParams(-1,-1));if(idlePower==null)idlePower=new IdlePower(this);idlePower.attach(idleShade);
     attachDesktopVoiceCard(root);
+    voiceBar.setOnLongClickListener(
+        v -> {
+          v.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+          VoiceAssistantService.triggerListening(this);
+          return true;
+        });
+    voiceBar.setOnClickListener(
+        v -> android.widget.Toast.makeText(this, "长按唤醒语音助手", android.widget.Toast.LENGTH_SHORT).show());
     gear.setOnClickListener(v -> showGearMenu());
     if (desktopVisible) { statusHandler.removeCallbacks(statusTick); statusHandler.post(statusTick); }
     if (p.getBoolean("paper_theme", false)) {
@@ -1579,7 +1614,7 @@ public class MainActivity extends Activity {
     body.addView(IosUi.header(this, "语音助手与 MCP", paper));
     LinearLayout vaCard = IosUi.card(this, paper);
     String vaSummary = VoiceAssistantConfig.isEnabled(p)
-        ? (WakeWordEngine.isModelReady(this) ? "已开启 · 唤醒词就绪" : "已开启 · 快捷触发")
+        ? "已开启 · 按键/按钮唤醒"
         : "未开启";
     vaCard.addView(
         IosUi.disclosureRow(

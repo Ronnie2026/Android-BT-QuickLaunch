@@ -25,7 +25,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 import java.util.List;
 
-/** Settings UI for the Voice Assistant, sherpa-onnx wake word, Volcano Engine Ark, and MCP. */
+/** Settings UI for the Voice Assistant, Cloud ASR/TTS, Volcano Engine Ark, and MCP. */
 final class VoiceAssistantSettingsUi {
   private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
@@ -158,115 +158,140 @@ final class VoiceAssistantSettingsUi {
             () -> promptTextQuery(activity, parentDialog)));
     body.addView(mainCard);
 
-    // 2. 离线唤醒词 (sherpa-onnx)
-    body.addView(IosUi.header(activity, "离线唤醒词 (sherpa-onnx)", paper));
-    LinearLayout kwsCard = IosUi.card(activity, paper);
-    kwsCard.addView(
-        IosUi.switchRow(
-            activity,
-            "开启后台唤醒词监听",
-            VoiceAssistantConfig.isWakeWordEnabled(p),
-            paper,
-            null,
-            (v, on) -> {
-              p.edit().putBoolean(VoiceAssistantConfig.PREF_WAKE_WORD_ENABLED, on).apply();
-              reloadServiceIfEnabled(activity, p);
-            }));
-    kwsCard.addView(IosUi.divider(activity, paper));
-    boolean modelReady = WakeWordEngine.isModelReady(activity);
-    kwsCard.addView(
+    // 2. 云端语音识别与播报 (OpenAI 兼容接口)
+    body.addView(IosUi.header(activity, "云端语音识别与真人播报", paper));
+    LinearLayout speechCard = IosUi.card(activity, paper);
+    String curAsrEp = VoiceAssistantConfig.getAsrEndpoint(p);
+    speechCard.addView(
         IosUi.disclosureRow(
             activity,
-            "中文唤醒词模型",
-            modelReady ? "已就绪" : "未下载 (~14MB)",
+            "云端 ASR 接口地址",
+            curAsrEp,
             paper,
             false,
-            () -> downloadKwsModel(activity, p, paper, body, parentDialog)));
-    kwsCard.addView(IosUi.divider(activity, paper));
-    boolean asrReady = OfflineAsrEngine.isModelReady(activity);
-    kwsCard.addView(
+            () ->
+                editSingleText(
+                    activity,
+                    "云端语音识别 (ASR) Endpoint",
+                    "OpenAI 兼容 /v1/audio/transcriptions 地址",
+                    curAsrEp,
+                    false,
+                    val -> {
+                      p.edit().putString(VoiceAssistantConfig.PREF_ASR_ENDPOINT, val.trim()).apply();
+                      renderContent(activity, p, paper, body, parentDialog);
+                    })));
+    speechCard.addView(IosUi.divider(activity, paper));
+    String curAsrKey = p.getString(VoiceAssistantConfig.PREF_ASR_API_KEY, "").trim();
+    speechCard.addView(
         IosUi.disclosureRow(
             activity,
-            "离线语音识别模型",
-            asrReady ? "已就绪" : "未下载 (~74MB)",
+            "ASR API Key",
+            curAsrKey.isEmpty() ? "默认复用方舟 Key" : maskSecret(curAsrKey),
             paper,
             false,
-            () -> downloadAsrModel(activity, p, paper, body, parentDialog)));
-    kwsCard.addView(IosUi.divider(activity, paper));
-    kwsCard.addView(
-        IosUi.switchRow(
-            activity,
-            "个人唤醒词波形比对",
-            VoiceAssistantConfig.isPersonalWakeEnabled(p),
-            paper,
-            null,
-            (v, on) -> {
-              p.edit().putBoolean(VoiceAssistantConfig.PREF_PERSONAL_WAKE_ENABLED, on).apply();
-              reloadServiceIfEnabled(activity, p);
-            }));
-    kwsCard.addView(IosUi.divider(activity, paper));
-    int vpCount = VoiceprintWakeEngine.countTemplates(activity);
-    kwsCard.addView(
+            () ->
+                editSingleText(
+                    activity,
+                    "云端 ASR API Key",
+                    "留空则复用火山方舟 API Key",
+                    curAsrKey,
+                    true,
+                    val -> {
+                      p.edit().putString(VoiceAssistantConfig.PREF_ASR_API_KEY, val.trim()).apply();
+                      renderContent(activity, p, paper, body, parentDialog);
+                    })));
+    speechCard.addView(IosUi.divider(activity, paper));
+    String curAsrModel = VoiceAssistantConfig.getAsrModel(p);
+    speechCard.addView(
         IosUi.disclosureRow(
             activity,
-            "录入个人唤醒词（波形模板）",
-            vpCount > 0 ? ("已录入 " + vpCount + " 条样本") : "未录入（建议录 2~3 遍）",
+            "ASR 模型名",
+            curAsrModel,
             paper,
             false,
-            () -> showPersonalWakeRecorder(activity, p, paper, body, parentDialog)));
-    kwsCard.addView(IosUi.divider(activity, paper));
-    kwsCard.addView(
+            () ->
+                editSingleText(
+                    activity,
+                    "云端 ASR 模型",
+                    "例如 whisper-1 / FunAudioLLM/SenseVoiceSmall",
+                    curAsrModel,
+                    false,
+                    val -> {
+                      p.edit().putString(VoiceAssistantConfig.PREF_ASR_MODEL, val.trim()).apply();
+                      renderContent(activity, p, paper, body, parentDialog);
+                    })));
+    speechCard.addView(IosUi.divider(activity, paper));
+    String curTtsEp = VoiceAssistantConfig.getTtsEndpoint(p);
+    speechCard.addView(
         IosUi.disclosureRow(
             activity,
-            "唤醒词配置 (keywords.txt)",
-            "自定义",
+            "云端 TTS 接口地址",
+            curTtsEp.isEmpty() ? "未配置（兜底用系统朗读）" : curTtsEp,
             paper,
             false,
-            () -> editWakeWords(activity, p, paper, body, parentDialog)));
-    kwsCard.addView(IosUi.divider(activity, paper));
-    LinearLayout threshRow = new LinearLayout(activity);
-    threshRow.setOrientation(LinearLayout.VERTICAL);
-    threshRow.setPadding(dp(activity, 16), dp(activity, 12), dp(activity, 16), dp(activity, 12));
-    LinearLayout threshTop = new LinearLayout(activity);
-    TextView threshLabel = new TextView(activity);
-    threshLabel.setText("唤醒判定阈值");
-    threshLabel.setTextSize(16);
-    threshLabel.setTextColor(IosUi.textPrimary(paper));
-    threshTop.addView(threshLabel, new LinearLayout.LayoutParams(0, -2, 1f));
-    int curPct = p.getInt(VoiceAssistantConfig.PREF_KWS_THRESHOLD, 25);
-    TextView threshVal = new TextView(activity);
-    threshVal.setText(String.format(java.util.Locale.ROOT, "%.2f", curPct / 100f));
-    threshVal.setTextSize(15);
-    threshVal.setTextColor(IosUi.textSecondary(paper));
-    threshTop.addView(threshVal);
-    threshRow.addView(threshTop);
-    SeekBar seek = new SeekBar(activity);
-    seek.setMax(85); // 10..95
-    seek.setProgress(Math.max(0, Math.min(85, curPct - 10)));
-    seek.setOnSeekBarChangeListener(
-        new SeekBar.OnSeekBarChangeListener() {
-          @Override
-          public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
-            int val = progress + 10;
-            threshVal.setText(String.format(java.util.Locale.ROOT, "%.2f", val / 100f));
-          }
-
-          @Override
-          public void onStartTrackingTouch(SeekBar sb) {}
-
-          @Override
-          public void onStopTrackingTouch(SeekBar sb) {
-            p.edit().putInt(VoiceAssistantConfig.PREF_KWS_THRESHOLD, sb.getProgress() + 10).apply();
-            reloadServiceIfEnabled(activity, p);
-          }
-        });
-    threshRow.addView(seek);
-    kwsCard.addView(threshRow);
-    body.addView(kwsCard);
+            () ->
+                editSingleText(
+                    activity,
+                    "云端语音合成 (TTS) Endpoint",
+                    "OpenAI 兼容 /v1/audio/speech 地址，留空用系统朗读",
+                    curTtsEp,
+                    false,
+                    val -> {
+                      p.edit().putString(VoiceAssistantConfig.PREF_TTS_ENDPOINT, val.trim()).apply();
+                      renderContent(activity, p, paper, body, parentDialog);
+                    })));
+    speechCard.addView(IosUi.divider(activity, paper));
+    String curTtsKey = p.getString(VoiceAssistantConfig.PREF_TTS_API_KEY, "").trim();
+    speechCard.addView(
+        IosUi.disclosureRow(
+            activity,
+            "TTS API Key",
+            curTtsKey.isEmpty() ? "默认复用 ASR/方舟 Key" : maskSecret(curTtsKey),
+            paper,
+            false,
+            () ->
+                editSingleText(
+                    activity,
+                    "云端 TTS API Key",
+                    "留空则复用 ASR 或方舟 API Key",
+                    curTtsKey,
+                    true,
+                    val -> {
+                      p.edit().putString(VoiceAssistantConfig.PREF_TTS_API_KEY, val.trim()).apply();
+                      renderContent(activity, p, paper, body, parentDialog);
+                    })));
+    speechCard.addView(IosUi.divider(activity, paper));
+    String curTtsModel = VoiceAssistantConfig.getTtsModel(p);
+    String curTtsVoice = VoiceAssistantConfig.getTtsVoice(p);
+    speechCard.addView(
+        IosUi.disclosureRow(
+            activity,
+            "TTS 模型与音色",
+            curTtsModel + " · " + curTtsVoice,
+            paper,
+            false,
+            () ->
+                editSingleText(
+                    activity,
+                    "TTS 模型与音色 (逗号分隔)",
+                    "例如 tts-1,alloy 或 FunAudioLLM/CosyVoice2-0.5B,alex",
+                    curTtsModel + "," + curTtsVoice,
+                    false,
+                    val -> {
+                      String[] parts = val.trim().split(",", 2);
+                      if (parts.length >= 1 && !parts[0].trim().isEmpty()) {
+                        p.edit().putString(VoiceAssistantConfig.PREF_TTS_MODEL, parts[0].trim()).apply();
+                      }
+                      if (parts.length == 2 && !parts[1].trim().isEmpty()) {
+                        p.edit().putString(VoiceAssistantConfig.PREF_TTS_VOICE, parts[1].trim()).apply();
+                      }
+                      renderContent(activity, p, paper, body, parentDialog);
+                    })));
+    body.addView(speechCard);
     body.addView(
         IosUi.footer(
             activity,
-            "唤醒词阈值越低越容易触发（建议 0.20~0.35）。模型使用 sherpa-onnx WenetSpeech，唤醒词格式为带声调拼音空格分隔 + @显示名。",
+            "本地仅做按键长按唤醒与波形采集，音频直接送云端 ASR 识别，回复优先调用云端真人 TTS 音频流播放（未配置时自动降级系统朗读）。",
             paper));
 
     // 3. 火山方舟豆包配置
@@ -536,284 +561,6 @@ final class VoiceAssistantSettingsUi {
             },
             "mcp-test")
         .start();
-  }
-
-  private static void downloadAsrModel(
-      final Activity activity,
-      final SharedPreferences p,
-      final boolean paper,
-      final LinearLayout body,
-      final Dialog parentDialog) {
-    final AlertDialog progress =
-        new AlertDialog.Builder(activity)
-            .setTitle("下载离线语音识别模型")
-            .setMessage("准备下载…")
-            .setCancelable(false)
-            .create();
-    progress.show();
-    new Thread(
-            () -> {
-              try {
-                OfflineAsrEngine.downloadAndInstallModel(
-                    activity, status -> MAIN.post(() -> progress.setMessage(status)));
-                MAIN.post(
-                    () -> {
-                      progress.dismiss();
-                      Toast.makeText(activity, "离线语音识别模型已就绪", Toast.LENGTH_SHORT).show();
-                      renderContent(activity, p, paper, body, parentDialog);
-                    });
-              } catch (Exception e) {
-                MAIN.post(
-                    () -> {
-                      progress.dismiss();
-                      new AlertDialog.Builder(activity)
-                          .setTitle("模型下载失败")
-                          .setMessage(e.getMessage())
-                          .setPositiveButton("确定", null)
-                          .show();
-                    });
-              }
-            },
-            "asr-download")
-        .start();
-  }
-
-  private static void downloadKwsModel(
-      final Activity activity,
-      final SharedPreferences p,
-      final boolean paper,
-      final LinearLayout body,
-      final Dialog parentDialog) {
-    final AlertDialog progress =
-        new AlertDialog.Builder(activity)
-            .setTitle("下载唤醒词模型")
-            .setMessage("准备下载…")
-            .setCancelable(false)
-            .create();
-    progress.show();
-    new Thread(
-            () -> {
-              try {
-                WakeWordEngine.downloadAndInstallModel(
-                    activity, status -> MAIN.post(() -> progress.setMessage(status)));
-                MAIN.post(
-                    () -> {
-                      progress.dismiss();
-                      Toast.makeText(activity, "唤醒词模型已就绪", Toast.LENGTH_SHORT).show();
-                      reloadServiceIfEnabled(activity, p);
-                      renderContent(activity, p, paper, body, parentDialog);
-                    });
-              } catch (Exception e) {
-                MAIN.post(
-                    () -> {
-                      progress.dismiss();
-                      new AlertDialog.Builder(activity)
-                          .setTitle("模型下载失败")
-                          .setMessage(e.getMessage())
-                          .setPositiveButton("确定", null)
-                          .show();
-                    });
-              }
-            },
-            "kws-download")
-        .start();
-  }
-
-  private static void showPersonalWakeRecorder(
-      final Activity activity,
-      final SharedPreferences p,
-      final boolean paper,
-      final LinearLayout body,
-      final Dialog parentDialog) {
-    if (!hasMicPermission(activity)) {
-      requestMicPermission(activity);
-      return;
-    }
-    if (VoiceAssistantConfig.isEnabled(p)) {
-      Intent pause = new Intent(activity, VoiceAssistantService.class);
-      pause.setAction(VoiceAssistantService.ACTION_PAUSE_MIC);
-      if (Build.VERSION.SDK_INT >= 26) activity.startForegroundService(pause);
-      else activity.startService(pause);
-    }
-
-    LinearLayout box = new LinearLayout(activity);
-    box.setOrientation(LinearLayout.VERTICAL);
-    box.setPadding(dp(activity, 20), dp(activity, 12), dp(activity, 20), dp(activity, 8));
-
-    final EditText labelEt = makeEdit(activity, "唤醒词名称（如 你好豆包）", "你好豆包", false);
-    box.addView(labelEt);
-
-    final VoiceOverlayPanel.SiriWaveformView wave = new VoiceOverlayPanel.SiriWaveformView(activity);
-    LinearLayout.LayoutParams wp = new LinearLayout.LayoutParams(-1, dp(activity, 48));
-    wp.topMargin = dp(activity, 10);
-    box.addView(wave, wp);
-
-    final TextView infoTv = new TextView(activity);
-    infoTv.setText("当前已录入 " + VoiceprintWakeEngine.countTemplates(activity) + " 条样本。建议同一唤醒词连续录制 2~3 遍以提高个人音色匹配率。");
-    infoTv.setTextSize(13);
-    infoTv.setPadding(0, dp(activity, 8), 0, dp(activity, 8));
-    box.addView(infoTv);
-
-    final boolean[] recording = {false};
-    final TextView recBtn = new TextView(activity);
-    recBtn.setText("开始录制（说完自动停止，约 2 秒）");
-    recBtn.setTextSize(15);
-    recBtn.setTypeface(Typeface.DEFAULT_BOLD);
-    recBtn.setGravity(Gravity.CENTER);
-    recBtn.setTextColor(0xffffffff);
-    recBtn.setBackground(IosUi.roundRect(0xff0a84ff, 12, activity));
-    recBtn.setPadding(dp(activity, 14), dp(activity, 12), dp(activity, 14), dp(activity, 12));
-    box.addView(recBtn);
-
-    recBtn.setOnClickListener(
-        v -> {
-          if (recording[0]) return;
-          recording[0] = true;
-          recBtn.setText("请说出唤醒词…");
-          recBtn.setBackground(IosUi.roundRect(0xffff3b30, 12, activity));
-          wave.startAnim();
-          new Thread(
-                  () -> {
-                    android.media.AudioRecord rec = null;
-                    try {
-                      int sr = 16000;
-                      int minBuf =
-                          android.media.AudioRecord.getMinBufferSize(
-                              sr,
-                              android.media.AudioFormat.CHANNEL_IN_MONO,
-                              android.media.AudioFormat.ENCODING_PCM_16BIT);
-                      int[] srcs = {
-                        android.media.MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                        android.media.MediaRecorder.AudioSource.MIC
-                      };
-                      for (int s : srcs) {
-                        android.media.AudioRecord cand =
-                            new android.media.AudioRecord(
-                                s,
-                                sr,
-                                android.media.AudioFormat.CHANNEL_IN_MONO,
-                                android.media.AudioFormat.ENCODING_PCM_16BIT,
-                                Math.max(minBuf, sr / 2));
-                        if (cand.getState() == android.media.AudioRecord.STATE_INITIALIZED) {
-                          rec = cand;
-                          break;
-                        }
-                        cand.release();
-                      }
-                      if (rec == null) throw new IllegalStateException("麦克风打开失败");
-                      rec.startRecording();
-                      short[] buf = new short[1600]; // 100ms
-                      java.io.ByteArrayOutputStream pcmOut = new java.io.ByteArrayOutputStream();
-                      boolean started = false;
-                      int silent = 0;
-                      for (int c = 0; c < 30; c++) { // up to 3s
-                        int r = rec.read(buf, 0, buf.length);
-                        if (r <= 0) continue;
-                        double sum = 0;
-                        for (int i = 0; i < r; i++) {
-                          sum += buf[i] * (double) buf[i];
-                          pcmOut.write(buf[i] & 0xff);
-                          pcmOut.write((buf[i] >> 8) & 0xff);
-                        }
-                        double rms = Math.sqrt(sum / r);
-                        float lvl = (float) Math.max(0.08, Math.min(1.0, (rms - 40.0) / 1200.0));
-                        MAIN.post(() -> wave.setAudioLevel(lvl));
-                        if (rms >= 95.0) {
-                          started = true;
-                          silent = 0;
-                        } else if (started) {
-                          silent++;
-                          if (silent >= 5) break;
-                        }
-                      }
-                      byte[] bytes = pcmOut.toByteArray();
-                      short[] samples = new short[bytes.length / 2];
-                      for (int i = 0; i < samples.length; i++) {
-                        samples[i] =
-                            (short) ((bytes[i * 2] & 0xff) | ((bytes[i * 2 + 1] & 0xff) << 8));
-                      }
-                      String lbl = labelEt.getText().toString().trim();
-                      VoiceprintWakeEngine.saveTemplate(
-                          activity, lbl.isEmpty() ? "个人唤醒词" : lbl, samples);
-                      int cnt = VoiceprintWakeEngine.countTemplates(activity);
-                      MAIN.post(
-                          () -> {
-                            recording[0] = false;
-                            wave.stopAnim();
-                            recBtn.setText("继续录制下一遍（已存 " + cnt + " 条）");
-                            recBtn.setBackground(IosUi.roundRect(0xff0a84ff, 12, activity));
-                            infoTv.setText("录入成功！当前已存 " + cnt + " 条波形模板。");
-                          });
-                    } catch (Throwable t) {
-                      MAIN.post(
-                          () -> {
-                            recording[0] = false;
-                            wave.stopAnim();
-                            recBtn.setText("重试录制");
-                            recBtn.setBackground(IosUi.roundRect(0xff0a84ff, 12, activity));
-                            infoTv.setText("录制失败：" + t.getMessage());
-                          });
-                    } finally {
-                      if (rec != null) {
-                        try {
-                          rec.stop();
-                        } catch (Throwable ignored) {
-                        }
-                        try {
-                          rec.release();
-                        } catch (Throwable ignored) {
-                        }
-                      }
-                    }
-                  },
-                  "vp-record")
-              .start();
-        });
-
-    new AlertDialog.Builder(activity)
-        .setTitle("录入个人唤醒词（波形模板）")
-        .setView(box)
-        .setPositiveButton(
-            "完成",
-            (d, w) -> {
-              wave.stopAnim();
-              reloadServiceIfEnabled(activity, p);
-              renderContent(activity, p, paper, body, parentDialog);
-            })
-        .setNeutralButton(
-            "清空样本",
-            (d, w) -> {
-              wave.stopAnim();
-              VoiceprintWakeEngine.clearTemplates(activity);
-              Toast.makeText(activity, "已清空个人唤醒词样本", Toast.LENGTH_SHORT).show();
-              reloadServiceIfEnabled(activity, p);
-              renderContent(activity, p, paper, body, parentDialog);
-            })
-        .setOnDismissListener(
-            d -> {
-              wave.stopAnim();
-              reloadServiceIfEnabled(activity, p);
-            })
-        .show();
-  }
-
-  private static void editWakeWords(
-      final Activity activity,
-      final SharedPreferences p,
-      final boolean paper,
-      final LinearLayout body,
-      final Dialog parentDialog) {
-    String cur = p.getString(VoiceAssistantConfig.PREF_WAKE_WORDS, "").trim();
-    if (cur.isEmpty() || !cur.contains(" ")) cur = WakeWordEngine.DEFAULT_KEYWORDS_TEXT;
-    editMultiLineText(
-        activity,
-        "唤醒词配置 (每行一条)",
-        cur,
-        val -> {
-          p.edit().putString(VoiceAssistantConfig.PREF_WAKE_WORDS, val.trim()).apply();
-          reloadServiceIfEnabled(activity, p);
-          renderContent(activity, p, paper, body, parentDialog);
-        });
   }
 
   private static void promptTextQuery(final Activity activity, final Dialog parentDialog) {

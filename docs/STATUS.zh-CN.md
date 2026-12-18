@@ -5,10 +5,10 @@
 版本 1.8.8，包名 `com.benbenyu.btquicklaunch`。目标设备：一加 7T（Android 11、Magisk）。
 
 ## 未发布改动（语音助手与 MCP）
-- **内置语音助手（`VoiceAssistantService`、`WakeWordEngine`、`OfflineAsrEngine`、`OfflineTtsEngine`、`BundledVoiceAssets`、`VoiceOverlayPanel`）**：新增适配 Android 11 `microphone` 前台服务的全内置离线语音助手链路，将 `sherpa-onnx` 中文唤醒词、Paraformer 中文小模型语音识别及 VITS 中文语音合成模型全部打包进 APK `assets` 并在首次启动时自动释放，新设备安装即可免下载离线使用，同时支持悬浮／桌面简洁状态卡片。
-- **语音启动本机应用（`LocalAgentTools`）**：支持端侧毫秒级直达指令（打开桌面应用位或本机已安装应用、清理后台、回到桌面），完整复用 `MainActivity` 代理检查与 `ButtonService` 自动语音入口；同时也作为本地 Tool 暴露给云端 Agent。
-- **火山方舟豆包 Agent 与 MCP（`ArkAgentClient`、`McpClient`、`VoiceAssistantSettingsUi`）**：实现基于火山方舟豆包（OpenAI 兼容 Tool Calling 协议）的多轮推理调度引擎，支持配置多个远程 MCP Server（兼容 Streamable HTTP 与 Legacy HTTP+SSE 的 `initialize`、`tools/list`、`tools/call`）与连通性测试，并纳入 `ConfigBackup` 备份校验。
-- **验证情况**：已完成带 `libsherpa-onnx-jni.so` 的 `dist/BT-QuickLaunch-v1.8.8.apk` 打包签名，并通过本地 JVM 测试（`VoiceAssistantChecks`、`SmsBarkChecks`）；Android 11 真机唤醒与云端联调待部署实机验证。
+- **Kotlin 云端语音助手（`VoiceAssistantService.kt`、`CloudSpeechClient.kt`、`VoiceOverlayPanel`）**：移除内置 `sherpa-onnx` 离线模型（APK 瘦身至 ~1.7 MB，消除 24 小时 `AudioIn` 唤醒锁耗电）；改为长按手动唤醒（`ButtonService` 蓝牙键盘中键 450 ms 长按，或 `MainActivity` 桌面底部橙色横向麦克风条）、按需 16 kHz PCM 采集与 Siri 波形/呼吸思考跑马灯，接入火山引擎 Seed-ASR 2.0 WebSocket 流式识别与 Seed-TTS 2.0 真人合成播报（兼容 OpenAI 语音接口与系统 `TextToSpeech` 兜底）。
+- **本地直达与系统工具（`LocalAgentTools`）**：新增多策略本地语义快路径与 Function Calling 工具，支持音量调节（`adjust_volume`）、锁屏息屏（`lock_screen`）、打开应用、清理后台与回桌面；移除 `Grok`（`ai.x.grok` / `ai.x.grok.bot`）默认配置，并将 `com.anthropic.claude` 加入 `ProxyGuard` 保护列表。
+- **火山方舟豆包 Agent、MCP 与动态 Root（`ArkAgentClient`、`McpClient`、`VoiceAssistantSettingsUi`）**：打通豆包 Tool Calling 与远程 MCP（Streamable HTTP / HTTP+SSE），设置页与 `ConfigBackup` 同步切换为云端 ASR/TTS 配置；`phone-config/92-btquicklaunch.sh` 与 `grant-home.sh` 改为按包名动态解析 UID 授予 Magisk Root。
+- **验证情况**：已通过 `build-mac.sh` 完成 Kotlin+Java 混编并签名 `dist/BT-QuickLaunch-v1.8.8.apk`（1.7 MB），在一加 7T 真机验证待机零唤醒锁、动态 Root 授权（`uid=0`）、彻底卸载 Grok Bot 及豆包 + 火山 `Seed-TTS 2.0`（`cloud_tts_reply.mp3`）端到端执行通过。
 
 ## v1.8.8 更新说明
 - 适配新版 ChatGPT 首页（基于 `com.openai.chatgpt` `1.2026.321` 实机无障碍树分析）：移除旧版 `https://chatgpt.com/voice` 深层链接与 `开始语音对话` 触发规则；改为启动 ChatGPT 后，在未选中时自动点击底部中间 `dot` 标签，待右上角 `通话`（`Call`）按钮位置稳定 350 ms 后点击进入通话，并在接通后自动开启免提（支持 ChatGPT 应用内 DOT 通话界面的 `更改音频输出` / `扬声器` / `免提`，以及系统通话界面离开 `正在呼叫…` 后的 `免提`）。

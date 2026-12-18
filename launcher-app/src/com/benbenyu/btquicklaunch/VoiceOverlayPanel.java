@@ -70,6 +70,13 @@ final class VoiceOverlayPanel {
         });
   }
 
+  void setThinking(final boolean thinking) {
+    main.post(
+        () -> {
+          if (edgeGlowView != null && glowAttached) edgeGlowView.setThinking(thinking);
+        });
+  }
+
   void show(final String status, final String user, final String tool, final String reply) {
     main.post(
         () -> {
@@ -274,6 +281,7 @@ final class VoiceOverlayPanel {
     private float pulse = 0f;
     private float targetLevel = 0.15f;
     private float smoothLevel = 0.15f;
+    private boolean thinking = false;
 
     SiriEdgeGlowView(Context c) {
       super(c);
@@ -295,6 +303,11 @@ final class VoiceOverlayPanel {
       this.targetLevel = Math.max(0.08f, Math.min(1.0f, level));
     }
 
+    void setThinking(boolean thinking) {
+      this.thinking = thinking;
+      invalidate();
+    }
+
     void startAnim() {
       if (animator != null && animator.isRunning()) return;
       animator = ValueAnimator.ofFloat(0f, 360f);
@@ -304,8 +317,14 @@ final class VoiceOverlayPanel {
       animator.addUpdateListener(
           a -> {
             angle = (float) a.getAnimatedValue();
-            smoothLevel += (targetLevel - smoothLevel) * 0.25f;
-            pulse = (float) (0.80 + 0.20 * Math.sin(Math.toRadians(angle * 2f)));
+            if (thinking) {
+              double breath = 0.5 + 0.5 * Math.sin(Math.toRadians(angle * 2f));
+              smoothLevel = (float) (0.25 + 0.65 * breath);
+              pulse = (float) (0.38 + 0.62 * breath);
+            } else {
+              smoothLevel += (targetLevel - smoothLevel) * 0.25f;
+              pulse = (float) (0.80 + 0.20 * Math.sin(Math.toRadians(angle * 2f)));
+            }
             invalidate();
           });
       animator.start();

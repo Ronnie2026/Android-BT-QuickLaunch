@@ -15,11 +15,6 @@ import org.json.JSONObject;
  */
 final class VoiceAssistantConfig {
   static final String PREF_ENABLED = "va_enabled";
-  static final String PREF_WAKE_WORD_ENABLED = "va_wake_word_enabled";
-  static final String PREF_WAKE_WORDS = "va_wake_words";
-  static final String PREF_KWS_THRESHOLD = "va_kws_threshold"; // 1..100 -> 0.10..1.00
-  static final String PREF_PERSONAL_WAKE_ENABLED = "va_personal_wake_enabled";
-  static final String PREF_PERSONAL_WAKE_DIST = "va_personal_wake_dist"; // 25..75 -> 0.25..0.75
   static final String PREF_ARK_ENDPOINT = "va_ark_endpoint";
   static final String PREF_ARK_API_KEY = "va_ark_api_key";
   static final String PREF_ARK_MODEL = "va_ark_model";
@@ -29,10 +24,26 @@ final class VoiceAssistantConfig {
   static final String PREF_USE_PROXY_GUARD = "va_use_proxy_guard";
   static final String PREF_MCP_SERVERS = "va_mcp_servers";
 
+  static final String PREF_ASR_ENDPOINT = "va_asr_endpoint";
+  static final String PREF_ASR_API_KEY = "va_asr_api_key";
+  static final String PREF_ASR_MODEL = "va_asr_model";
+
+  static final String PREF_TTS_ENDPOINT = "va_tts_endpoint";
+  static final String PREF_TTS_API_KEY = "va_tts_api_key";
+  static final String PREF_TTS_MODEL = "va_tts_model";
+  static final String PREF_TTS_VOICE = "va_tts_voice";
+
+  static final String DEFAULT_ASR_ENDPOINT =
+      "https://openspeech.bytedance.com/api/v3/sauc/bigmodel_nostream";
+  static final String DEFAULT_ASR_MODEL = "volc.seedasr.sauc.duration";
+  static final String DEFAULT_TTS_ENDPOINT =
+      "https://openspeech.bytedance.com/api/v3/tts/unidirectional";
+  static final String DEFAULT_TTS_MODEL = "seed-tts-2.0";
+  static final String DEFAULT_TTS_VOICE = "zh_female_vv_uranus_bigtts";
+
   static final String DEFAULT_ARK_ENDPOINT =
       "https://ark.cn-beijing.volces.com/api/v3/chat/completions";
   static final String DEFAULT_ARK_MODEL = "doubao-1-5-pro-32k-250115";
-  static final String DEFAULT_WAKE_WORDS = "你好豆包,小助手";
   static final String DEFAULT_SYSTEM_PROMPT =
       "你是运行在车载安卓终端 BT QuickLaunch 上的语音助手。"
           + "请用简短、口语化的中文回复（适合语音播报），避免长篇大论和 Markdown 格式。"
@@ -97,29 +108,6 @@ final class VoiceAssistantConfig {
 
   static boolean isEnabled(SharedPreferences p) {
     return p.getBoolean(PREF_ENABLED, false);
-  }
-
-  static boolean isWakeWordEnabled(SharedPreferences p) {
-    return p.getBoolean(PREF_WAKE_WORD_ENABLED, true);
-  }
-
-  static String getWakeWords(SharedPreferences p) {
-    String v = p.getString(PREF_WAKE_WORDS, DEFAULT_WAKE_WORDS).trim();
-    return v.isEmpty() ? DEFAULT_WAKE_WORDS : v;
-  }
-
-  static float getKwsThreshold(SharedPreferences p) {
-    int pct = Math.max(10, Math.min(95, p.getInt(PREF_KWS_THRESHOLD, 25)));
-    return pct / 100f;
-  }
-
-  static boolean isPersonalWakeEnabled(SharedPreferences p) {
-    return p.getBoolean(PREF_PERSONAL_WAKE_ENABLED, true);
-  }
-
-  static float getPersonalWakeDist(SharedPreferences p) {
-    int pct = Math.max(25, Math.min(75, p.getInt(PREF_PERSONAL_WAKE_DIST, 42)));
-    return pct / 100f;
   }
 
   static String getArkEndpoint(SharedPreferences p) {
@@ -203,5 +191,39 @@ final class VoiceAssistantConfig {
       if (!k.isEmpty()) map.put(k, v);
     }
     return map;
+  }
+
+  static String getAsrEndpoint(SharedPreferences p) {
+    String v = p.getString(PREF_ASR_ENDPOINT, DEFAULT_ASR_ENDPOINT).trim();
+    return v.isEmpty() ? DEFAULT_ASR_ENDPOINT : v;
+  }
+
+  static String getAsrApiKey(SharedPreferences p) {
+    String v = p.getString(PREF_ASR_API_KEY, "").trim();
+    return v.isEmpty() ? getArkApiKey(p) : v;
+  }
+
+  static String getAsrModel(SharedPreferences p) {
+    String v = p.getString(PREF_ASR_MODEL, DEFAULT_ASR_MODEL).trim();
+    return v.isEmpty() ? DEFAULT_ASR_MODEL : v;
+  }
+
+  static String getTtsEndpoint(SharedPreferences p) {
+    return p.getString(PREF_TTS_ENDPOINT, DEFAULT_TTS_ENDPOINT).trim();
+  }
+
+  static String getTtsApiKey(SharedPreferences p) {
+    String v = p.getString(PREF_TTS_API_KEY, "").trim();
+    return v.isEmpty() ? getAsrApiKey(p) : v;
+  }
+
+  static String getTtsModel(SharedPreferences p) {
+    String v = p.getString(PREF_TTS_MODEL, DEFAULT_TTS_MODEL).trim();
+    return v.isEmpty() ? DEFAULT_TTS_MODEL : v;
+  }
+
+  static String getTtsVoice(SharedPreferences p) {
+    String v = p.getString(PREF_TTS_VOICE, DEFAULT_TTS_VOICE).trim();
+    return v.isEmpty() ? DEFAULT_TTS_VOICE : v;
   }
 }

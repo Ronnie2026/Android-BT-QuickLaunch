@@ -27,11 +27,11 @@
 | `AppLog`／`HomeApplication` | 每日日志、14 天清理、崩溃与上次退出原因 |
 | `OfflineVoiceAlerts` | 有上限的离线音频队列、连接事件优先、播放超时和生命周期清理 |
 | `AppUpdater`／`UpdateApkProvider` | 应用内 GitHub Releases 检查更新、APK 校验下载与受限 `content://` 安装桥接 |
-| `VoiceAssistantService`／`WakeWordEngine`／`VoiceprintWakeEngine`／`OfflineAsrEngine`／`OfflineTtsEngine`／`BundledVoiceAssets` | Android 11 麦克风前台服务、APK 内置自动释放的离线 `sherpa-onnx` 唤醒词、个人波形模板 DTW 比对、Paraformer 语音识别与 VITS 语音播报 |
+| `VoiceAssistantService`／`CloudSpeechClient` | Kotlin 编写的 Android 11 按需麦克风前台服务（蓝牙中键或桌面底部麦克风条长按触发），接入火山引擎 Seed-ASR 2.0 流式识别与 Seed-TTS 2.0 真人合成（兼容 OpenAI 语音接口与系统 TTS 兜底） |
 | `ArkAgentClient`／`McpClient`／`LocalAgentTools` | 火山方舟豆包推理 Agent 循环、Streamable HTTP 与 HTTP+SSE MCP 客户端，以及本机应用启动与设备状态快捷工具 |
 | `VoiceAssistantConfig`／`VoiceOverlayPanel`／`VoiceAssistantSettingsUi`／`SiriTonePlayer` | 语音助手与 MCP 配置模型、Siri 边缘流光跑马灯与状态卡片、iPhone 风格双音提示音及设置管理界面 |
 | `DeviceConfig` | 设备专属常量，如键盘地址 |
 
 `phone-config/92-btquicklaunch.sh` 是 Magisk `service.d` 脚本，开机恢复默认桌面、电池白名单和无障碍服务。
 
-`phone-config/grant-home.sh` 记录了特定设备的 Magisk 授权，含硬编码 UID，不可原样用于其他安装。
+`phone-config/grant-home.sh` 按包名 `com.benbenyu.btquicklaunch` 动态解析 UID 并授予 Magisk Root 权限。

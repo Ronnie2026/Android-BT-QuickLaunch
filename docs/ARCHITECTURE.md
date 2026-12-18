@@ -27,11 +27,11 @@ All code lives in `launcher-app/src/com/benbenyu/btquicklaunch`.
 | `AppLog` / `HomeApplication` | Daily logs, 14-day cleanup, crash and previous exit reasons |
 | `OfflineVoiceAlerts` | Bounded offline audio queue, connection-event priority, playback timeout and lifecycle cleanup |
 | `AppUpdater` / `UpdateApkProvider` | In-app GitHub Releases update check, APK download verification, and scoped `content://` installer bridge |
-| `VoiceAssistantService` / `WakeWordEngine` / `VoiceprintWakeEngine` / `OfflineAsrEngine` / `OfflineTtsEngine` / `BundledVoiceAssets` | Android 11 microphone foreground service, bundled & offline `sherpa-onnx` wake-word spotting, personal Log-Mel DTW wake-word template matching, Paraformer ASR, and VITS TTS playback |
+| `VoiceAssistantService` / `CloudSpeechClient` | Kotlin Android 11 on-demand microphone foreground service (long-press hotkey or bottom mic bar), Volcengine Seed-ASR 2.0 WebSocket & Seed-TTS 2.0 HTTP (with OpenAI-compatible & system TTS fallbacks) |
 | `ArkAgentClient` / `McpClient` / `LocalAgentTools` | Volcano Engine Ark (Doubao) Chat Completions agent loop, Streamable HTTP & HTTP+SSE MCP client, and fast local app-launch/device tools |
 | `VoiceAssistantConfig` / `VoiceOverlayPanel` / `VoiceAssistantSettingsUi` / `SiriTonePlayer` | Voice assistant & MCP server configuration, floating/desktop status card with Siri edge-glow marquee, iOS-style chimes, and settings UI |
 | `DeviceConfig` | Device-specific constants (keyboard address) |
 
 `phone-config/92-btquicklaunch.sh` is a Magisk `service.d` script that restores the default home, battery whitelist and accessibility service at boot.
 
-`phone-config/grant-home.sh` is a record of a device-specific Magisk grant (it hardcodes a UID); do not reuse it as is.
+`phone-config/grant-home.sh` dynamically resolves the UID for `com.benbenyu.btquicklaunch` and grants Magisk root.

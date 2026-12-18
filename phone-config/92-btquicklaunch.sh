@@ -3,6 +3,8 @@ while [ "$(getprop sys.boot_completed)" != "1" ]; do sleep 5; done
 sleep 8
 PKG=com.benbenyu.btquicklaunch
 SERVICE=$PKG/com.benbenyu.btquicklaunch.ButtonService
+APP_UID=$(stat -c %u "/data/data/$PKG" 2>/dev/null || dumpsys package "$PKG" | awk -F= '/userId=/{print $2; exit}' | tr -d ' \r')
+[ -n "$APP_UID" ] && magisk --sqlite "REPLACE INTO policies (uid,policy,until,logging,notification) VALUES ($APP_UID,2,0,1,0);" 2>/dev/null || true
 cmd package set-home-activity $PKG/.MainActivity
 dumpsys deviceidle whitelist +$PKG
 dumpsys deviceidle whitelist +com.github.metacubex.clash.meta
