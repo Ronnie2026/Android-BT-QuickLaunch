@@ -8,6 +8,7 @@ dist/
 *.keystore
 # Local toolchain cache
 .tools/
+mcpserver/data/
 # Phone backups and logs
 *.tgz
 *.log

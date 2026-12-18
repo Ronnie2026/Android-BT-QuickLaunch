@@ -7,6 +7,7 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.media.AudioManager;
+import android.net.Uri;
 import android.os.BatteryManager;
 import java.util.List;
 import java.util.Locale;
@@ -184,7 +185,8 @@ final class LocalAgentTools {
     tools.put(
         toolDef(
             "launch_desktop_app",
-            "启动手机桌面或本机已安装的指定应用（如豆包、ChatGPT、高德地图、导航或音乐等）。",
+            "仅当用户明确要求打开或启动某个具体应用（如“打开高德”“启动豆包”）时调用；"
+                + "严禁在用户查询天气、时间、百科等通用问题时擅自打开其他 AI 应用。",
             new JSONObject()
                 .put("type", "object")
                 .put(
@@ -199,7 +201,7 @@ final class LocalAgentTools {
                             "with_voice",
                             new JSONObject()
                                 .put("type", "boolean")
-                                .put("description", "是否自动进入应用语音通话（仅支持的应用有效，默认 true）")))
+                                .put("description", "是否自动进入应用语音通话；仅在用户明确说“打电话/语音通话”时传 true，默认 false")))
                 .put("required", new JSONArray().put("target"))));
 
     tools.put(
@@ -243,6 +245,22 @@ final class LocalAgentTools {
 
     tools.put(
         toolDef(
+            "navigate_amap",
+            "拉起手机高德地图并传入目的地直接开始驾车路线规划/导航。用于“导航回家”“去爸爸家”“导航去虹桥机场”等明确导航意图。",
+            new JSONObject()
+                .put("type", "object")
+                .put(
+                    "properties",
+                    new JSONObject()
+                        .put(
+                            "destination",
+                            new JSONObject()
+                                .put("type", "string")
+                                .put("description", "真实具体的目的地名称或详细地址（不要传“家/爸爸家”等代词，应先查记忆替换为具体地址）")))
+                .put("required", new JSONArray().put("destination"))));
+
+    tools.put(
+        toolDef(
             "get_device_status",
             "获取当前车载终端设备状态，包括桌面四个应用位配置、手机电量、网络和代理状态。",
             new JSONObject().put("type", "object").put("properties", new JSONObject())));
@@ -256,6 +274,7 @@ final class LocalAgentTools {
         || "go_home".equals(name)
         || "adjust_volume".equals(name)
         || "lock_screen".equals(name)
+        || "navigate_amap".equals(name)
         || "get_device_status".equals(name);
   }
 
@@ -263,7 +282,7 @@ final class LocalAgentTools {
     try {
       if ("launch_desktop_app".equals(name)) {
         String target = args == null ? "" : args.optString("target", "").trim();
-        boolean withVoice = args == null || args.optBoolean("with_voice", true);
+        boolean withVoice = args != null && args.optBoolean("with_voice", false);
         if (target.isEmpty()) return "错误：未指定要打开的应用 target";
         SharedPreferences p = c.getSharedPreferences("home", 0);
         int slot = matchSlot(p, target.toLowerCase(Locale.ROOT));
@@ -297,6 +316,11 @@ final class LocalAgentTools {
       }
       if ("lock_screen".equals(name)) {
         return lockScreen() ? "已锁屏" : "锁屏失败：需要 Root 权限";
+      }
+      if ("navigate_amap".equals(name)) {
+        String dest = args == null ? "" : args.optString("destination", "").trim();
+        if (dest.isEmpty()) return "错误：未指定导航目的地 destination";
+        return navigateAmap(c, dest);
       }
       if ("get_device_status".equals(name)) {
         return buildDeviceStatusJson(c).toString();
@@ -428,6 +452,24 @@ final class LocalAgentTools {
       return p.exitValue() == 0;
     } catch (Throwable t) {
       return false;
+    }
+  }
+
+  private static String navigateAmap(Context c, String destination) {
+    try {
+      Uri uri =
+          Uri.parse(
+              "androidamap://route?sourceApplication=btquicklaunch&dname="
+                  + Uri.encode(destination)
+                  + "&dev=0&t=0");
+      Intent in = new Intent(Intent.ACTION_VIEW, uri);
+      in.setPackage("com.autonavi.minimap");
+      in.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+      c.startActivity(in);
+      return "已打开高德地图导航至：" + destination;
+    } catch (Throwable t) {
+      launchPackage(c, "com.autonavi.minimap", false);
+      return "已打开高德地图，请确认目的地：" + destination;
     }
   }
 

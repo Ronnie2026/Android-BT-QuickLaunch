@@ -478,7 +478,7 @@ class VoiceAssistantService : Service() {
       publishAudioLevel(0.45f)
       ttsPool.execute {
         try {
-          val outFile = File(cacheDir, "cloud_tts_reply.mp3")
+          val outFile = File(cacheDir, "cloud_tts_${System.currentTimeMillis()}.mp3")
           val ok = CloudSpeechClient.synthesizeToFile(
             ttsEndpoint,
             ttsKey,
@@ -513,10 +513,12 @@ class VoiceAssistantService : Service() {
         )
         setDataSource(file.absolutePath)
         setOnCompletionListener {
+          try { file.delete() } catch (_: Throwable) {}
           publishAudioLevel(0.10f)
           scheduleAutoHide(3500)
         }
         setOnErrorListener { _, _, _ ->
+          try { file.delete() } catch (_: Throwable) {}
           publishAudioLevel(0.10f)
           scheduleAutoHide(3500)
           true
@@ -554,6 +556,8 @@ class VoiceAssistantService : Service() {
       try { it.release() } catch (_: Throwable) {}
     }
     mediaPlayer = null
+    cacheDir.listFiles { f -> f.name.startsWith("cloud_tts_") && f.name.endsWith(".mp3") }
+      ?.forEach { try { it.delete() } catch (_: Throwable) {} }
   }
 
   private fun stopAllPlayback() {

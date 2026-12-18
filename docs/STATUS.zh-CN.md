@@ -6,7 +6,8 @@
 
 ## 未发布改动（语音助手与 MCP）
 - **Kotlin 云端语音助手（`VoiceAssistantService.kt`、`CloudSpeechClient.kt`、`VoiceOverlayPanel`）**：移除内置 `sherpa-onnx` 离线模型（APK 瘦身至 ~1.7 MB，消除 24 小时 `AudioIn` 唤醒锁耗电）；改为长按手动唤醒（`ButtonService` 蓝牙键盘中键 450 ms 长按，或 `MainActivity` 桌面底部橙色横向麦克风条）、按需 16 kHz PCM 采集与 Siri 波形/呼吸思考跑马灯，接入火山引擎 Seed-ASR 2.0 WebSocket 流式识别与 Seed-TTS 2.0 真人合成播报（兼容 OpenAI 语音接口与系统 `TextToSpeech` 兜底）。
-- **本地直达与系统工具（`LocalAgentTools`）**：新增多策略本地语义快路径与 Function Calling 工具，支持音量调节（`adjust_volume`）、锁屏息屏（`lock_screen`）、打开应用、清理后台与回桌面；移除 `Grok`（`ai.x.grok` / `ai.x.grok.bot`）默认配置，并将 `com.anthropic.claude` 加入 `ProxyGuard` 保护列表。
+- **本地直达、高德导航与多轮上下文（`LocalAgentTools`、`ArkAgentClient`）**：新增多策略本地语义快路径与 Function Calling 工具，支持音量调节（`adjust_volume`）、锁屏息屏（`lock_screen`）、高德地图带目的地导航（`navigate_amap`）、打开应用、清理后台与回桌面；`ArkAgentClient` 支持 3 分钟短期多轮对话上下文与 5 分钟 MCP `tools/list` 缓存，`AndroidManifest.xml` 开启局域网明文 HTTP，移除 `Grok`（`ai.x.grok` / `ai.x.grok.bot`）默认配置，并将 `com.anthropic.claude` 加入 `ProxyGuard` 保护列表。
+- **统一云端 MCP 服务端（`mcpserver/`）**：新增零依赖 Python 3 + SQLite 的 Streamable HTTP MCP 服务端（包含记忆读写删、北京时间、Bark 推送与定时提醒后台调度、高德天气/POI/地理编码/驾车路线规划共 12 个工具），已部署至阿里云 ECS 并通过 Tailscale 局域网调用。
 - **火山方舟豆包 Agent、MCP 与动态 Root（`ArkAgentClient`、`McpClient`、`VoiceAssistantSettingsUi`）**：打通豆包 Tool Calling 与远程 MCP（Streamable HTTP / HTTP+SSE），设置页与 `ConfigBackup` 同步切换为云端 ASR/TTS 配置；`phone-config/92-btquicklaunch.sh` 与 `grant-home.sh` 改为按包名动态解析 UID 授予 Magisk Root。
 - **验证情况**：已通过 `build-mac.sh` 完成 Kotlin+Java 混编并签名 `dist/BT-QuickLaunch-v1.8.8.apk`（1.7 MB），在一加 7T 真机验证待机零唤醒锁、动态 Root 授权（`uid=0`）、彻底卸载 Grok Bot 及豆包 + 火山 `Seed-TTS 2.0`（`cloud_tts_reply.mp3`）端到端执行通过。
 

@@ -10,6 +10,7 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -24,6 +25,23 @@ final class ArkAgentClient {
   private static final int MAX_TOOL_ROUNDS = 6;
   private static final int CONNECT_TIMEOUT_MS = 10000;
   private static final int READ_TIMEOUT_MS = 45000;
+  private static final long HISTORY_TTL_MS = 180_000L;
+  private static final int MAX_HISTORY_PAIRS = 4;
+  private static final long MCP_TOOLS_CACHE_TTL_MS = 300_000L;
+
+  private static final class CachedTools {
+    final long fetchedAtMs;
+    final List<McpClient.McpTool> tools;
+
+    CachedTools(long fetchedAtMs, List<McpClient.McpTool> tools) {
+      this.fetchedAtMs = fetchedAtMs;
+      this.tools = tools;
+    }
+  }
+
+  private static final Map<String, CachedTools> MCP_TOOLS_CACHE = new HashMap<>();
+  private static final List<String[]> RECENT_HISTORY = new ArrayList<>();
+  private static long lastTurnAtMs = 0L;
 
   interface Listener {
     void onStatus(String statusText);
@@ -68,7 +86,7 @@ final class ArkAgentClient {
       serverIdx++;
       if (!srv.enabled) continue;
       try {
-        List<McpClient.McpTool> mcpTools = McpClient.listTools(srv);
+        List<McpClient.McpTool> mcpTools = getCachedOrFetchTools(srv);
         for (McpClient.McpTool mt : mcpTools) {
           String safeName = sanitizeToolName(mt.name, serverIdx, remoteTools);
           remoteTools.put(safeName, new RemoteToolBinding(srv, mt.name));
@@ -95,6 +113,16 @@ final class ArkAgentClient {
 
     JSONArray messages = new JSONArray();
     messages.put(new JSONObject().put("role", "system").put("content", systemPrompt));
+    synchronized (RECENT_HISTORY) {
+      long now = System.currentTimeMillis();
+      if (now - lastTurnAtMs > HISTORY_TTL_MS) {
+        RECENT_HISTORY.clear();
+      }
+      for (String[] pair : RECENT_HISTORY) {
+        messages.put(new JSONObject().put("role", "user").put("content", pair[0]));
+        messages.put(new JSONObject().put("role", "assistant").put("content", pair[1]));
+      }
+    }
     messages.put(new JSONObject().put("role", "user").put("content", userText));
 
     for (int round = 0; round < MAX_TOOL_ROUNDS; round++) {
@@ -131,7 +159,15 @@ final class ArkAgentClient {
       JSONArray toolCalls = message.optJSONArray("tool_calls");
       if (toolCalls == null || toolCalls.length() == 0) {
         String content = message.optString("content", "").trim();
-        return content.isEmpty() ? "已完成操作" : content;
+        String finalReply = content.isEmpty() ? "已完成操作" : content;
+        synchronized (RECENT_HISTORY) {
+          lastTurnAtMs = System.currentTimeMillis();
+          RECENT_HISTORY.add(new String[] {userText, finalReply});
+          while (RECENT_HISTORY.size() > MAX_HISTORY_PAIRS) {
+            RECENT_HISTORY.remove(0);
+          }
+        }
+        return finalReply;
       }
 
       for (int i = 0; i < toolCalls.length(); i++) {
@@ -161,6 +197,7 @@ final class ArkAgentClient {
           try {
             result = McpClient.callTool(binding.server, binding.originalToolName, args);
           } catch (Exception e) {
+            invalidateToolsCache(binding.server);
             result = "MCP 工具调用失败: " + e.getMessage();
           }
         } else {
@@ -175,6 +212,31 @@ final class ArkAgentClient {
       }
     }
     return "工具调用轮次已达上限，请简化指令后再试。";
+  }
+
+  private static List<McpClient.McpTool> getCachedOrFetchTools(
+      VoiceAssistantConfig.McpServerConfig srv) throws Exception {
+    String key = (srv.url == null ? "" : srv.url.trim()) + "|" + srv.transport;
+    long now = System.currentTimeMillis();
+    synchronized (MCP_TOOLS_CACHE) {
+      CachedTools cached = MCP_TOOLS_CACHE.get(key);
+      if (cached != null && now - cached.fetchedAtMs < MCP_TOOLS_CACHE_TTL_MS) {
+        return cached.tools;
+      }
+    }
+    List<McpClient.McpTool> fresh = McpClient.listTools(srv);
+    synchronized (MCP_TOOLS_CACHE) {
+      MCP_TOOLS_CACHE.put(key, new CachedTools(System.currentTimeMillis(), fresh));
+    }
+    return fresh;
+  }
+
+  private static void invalidateToolsCache(VoiceAssistantConfig.McpServerConfig srv) {
+    if (srv == null) return;
+    String key = (srv.url == null ? "" : srv.url.trim()) + "|" + srv.transport;
+    synchronized (MCP_TOOLS_CACHE) {
+      MCP_TOOLS_CACHE.remove(key);
+    }
   }
 
   private static String sanitizeToolName(
