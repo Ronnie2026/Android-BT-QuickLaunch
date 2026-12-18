@@ -27,10 +27,12 @@
 | `AppLog`／`HomeApplication` | 每日日志、14 天清理、崩溃与上次退出原因 |
 | `OfflineVoiceAlerts` | 有上限的离线音频队列、连接事件优先、播放超时和生命周期清理 |
 | `AppUpdater`／`UpdateApkProvider` | 应用内 GitHub Releases 检查更新、APK 校验下载与受限 `content://` 安装桥接 |
-| `VoiceAssistantService`／`CloudSpeechClient` | Kotlin 编写的 Android 11 按需麦克风前台服务（蓝牙中键或桌面底部麦克风条长按触发），接入火山引擎 Seed-ASR 2.0 流式识别与 Seed-TTS 2.0 真人合成（兼容 OpenAI 语音接口与系统 TTS 兜底） |
+| `VoiceAssistantService`／`CloudSpeechClient` | Kotlin 编写的 Android 11 按需麦克风前台服务（蓝牙 1/2/3 任意键或桌面底部麦克风条长按触发），接入火山引擎 Seed-ASR 2.0 流式识别与 Seed-TTS 2.0 真人合成（兼容 OpenAI 语音接口与系统 TTS 兜底） |
 | `ArkAgentClient`／`McpClient`／`LocalAgentTools` | 火山方舟豆包推理 Agent 循环、Streamable HTTP 与 HTTP+SSE MCP 客户端，以及本机应用启动与设备状态快捷工具 |
 | `VoiceAssistantConfig`／`VoiceOverlayPanel`／`VoiceAssistantSettingsUi`／`SiriTonePlayer` | 语音助手与 MCP 配置模型、Siri 边缘流光跑马灯与状态卡片、iPhone 风格双音提示音及设置管理界面 |
-| `DeviceConfig` | 设备专属常量，如键盘地址 |
+| `LocalMemoryCache` | 云端收藏地点库与记忆的手机端缓存（SharedPreferences + 时间戳 + SHA-256 哈希），每 30 分钟或执行 `save_*`／`delete_*` 工具后通过基于哈希的 `/api/memories/sync` 接口刷新；注入豆包系统提示词，数据变化时同步清空 MCP 工具列表缓存 |
+| `mcpserver/` | 云端统一 MCP 服务（Python `mcp` 2.x + `uvicorn` + SQLite）：收藏地点库（GCJ-02 + WGS-84）、记忆、高德工具、Bark 提醒、桥接本机 `tesla-cn-mcp` 的特斯拉多途径点导航、工具级启停开关、调用日志，以及适配手机的 Web 控制台 |
+| `DeviceConfig` | 设备专属常量（键盘 MAC 地址与名称） |
 
 `phone-config/92-btquicklaunch.sh` 是 Magisk `service.d` 脚本，开机恢复默认桌面、电池白名单和无障碍服务。
 

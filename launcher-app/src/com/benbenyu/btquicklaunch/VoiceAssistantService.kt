@@ -12,11 +12,14 @@ import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaPlayer
 import android.media.MediaRecorder
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -28,8 +31,11 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
@@ -47,6 +53,8 @@ class VoiceAssistantService : Service() {
     const val ACTION_RELOAD = "com.benbenyu.btquicklaunch.VOICE_RELOAD"
     const val ACTION_PAUSE_MIC = "com.benbenyu.btquicklaunch.VOICE_PAUSE_MIC"
     const val ACTION_TRIGGER = "com.benbenyu.btquicklaunch.VOICE_TRIGGER"
+    const val ACTION_FINISH_CAPTURE = "com.benbenyu.btquicklaunch.VOICE_FINISH_CAPTURE"
+    const val ACTION_INTERRUPT = "com.benbenyu.btquicklaunch.VOICE_INTERRUPT"
     const val ACTION_TEXT_QUERY = "com.benbenyu.btquicklaunch.VOICE_TEXT_QUERY"
     const val EXTRA_QUERY_TEXT = "query_text"
 
@@ -62,6 +70,25 @@ class VoiceAssistantService : Service() {
     private const val CHANNEL_ID = "bt_voice_assistant"
     private const val NOTIFICATION_ID = 1901
     private const val SAMPLE_RATE = 16_000
+
+    @Volatile private var activeCapturing = false
+    @Volatile private var activeProcessing = false
+    @Volatile private var activeSpeaking = false
+    @Volatile private var lastDismissedAtMs = 0L
+
+    @JvmStatic
+    fun wasDismissedRecently(windowMs: Long): Boolean {
+      return SystemClock.uptimeMillis() - lastDismissedAtMs < windowMs
+    }
+
+    @JvmStatic
+    fun isCapturing(): Boolean = activeCapturing
+
+    @JvmStatic
+    fun isSpeakingOrProcessing(): Boolean = activeProcessing || activeSpeaking
+
+    @JvmStatic
+    fun isSessionActive(): Boolean = activeCapturing || activeProcessing || activeSpeaking
 
     @JvmStatic
     fun syncServiceState(c: Context) {
@@ -83,6 +110,42 @@ class VoiceAssistantService : Service() {
     }
 
     @JvmStatic
+    fun finishListening(c: Context) {
+      if (!activeCapturing) return
+      val intent = Intent(c, VoiceAssistantService::class.java).apply { action = ACTION_FINISH_CAPTURE }
+      if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(intent) else c.startService(intent)
+    }
+
+    @JvmStatic
+    fun interruptOrFinish(c: Context): Boolean {
+      if (activeCapturing) {
+        finishListening(c)
+        return true
+      }
+      if (activeProcessing || activeSpeaking) {
+        val intent = Intent(c, VoiceAssistantService::class.java).apply { action = ACTION_INTERRUPT }
+        if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(intent) else c.startService(intent)
+        return true
+      }
+      return false
+    }
+
+    @JvmStatic
+    fun interruptPlayback(c: Context) {
+      if (!activeProcessing && !activeSpeaking) return
+      val intent = Intent(c, VoiceAssistantService::class.java).apply { action = ACTION_INTERRUPT }
+      if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(intent) else c.startService(intent)
+    }
+
+    @JvmStatic
+    fun pauseMic(c: Context) {
+      val p = c.getSharedPreferences("home", 0)
+      if (!isSessionActive() && !VoiceAssistantConfig.isEnabled(p)) return
+      val intent = Intent(c, VoiceAssistantService::class.java).apply { action = ACTION_PAUSE_MIC }
+      if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(intent) else c.startService(intent)
+    }
+
+    @JvmStatic
     fun runTextQuery(c: Context, text: String) {
       val intent = Intent(c, VoiceAssistantService::class.java).apply {
         action = ACTION_TEXT_QUERY
@@ -95,16 +158,24 @@ class VoiceAssistantService : Service() {
   private val main = Handler(Looper.getMainLooper())
   private val workerPool = Executors.newSingleThreadExecutor()
   private val ttsPool = Executors.newSingleThreadExecutor()
+  private val sessionSeq = AtomicLong(0L)
 
   private lateinit var prefs: SharedPreferences
   private var overlay: VoiceOverlayPanel? = null
   private var systemTts: TextToSpeech? = null
   @Volatile private var systemTtsReady = false
+  @Volatile private var systemTtsSessionId = -1L
   private var mediaPlayer: MediaPlayer? = null
 
   @Volatile private var capturing = false
+  @Volatile private var abortCapture = false
+  @Volatile private var pendingAutoFollowUp = false
+  @Volatile private var appSwitchedInTurn = false
   private var captureThread: Thread? = null
   private var screenWakeLock: PowerManager.WakeLock? = null
+  private var cpuWakeLock: PowerManager.WakeLock? = null
+  private var focusRequest: AudioFocusRequest? = null
+  private var hasAudioFocus = false
 
   private var lastStatus = ""
   private var lastUser = ""
@@ -112,6 +183,14 @@ class VoiceAssistantService : Service() {
   private var lastReply = ""
   private var lastLevelBroadcastAt = 0L
   private val autoHideTask = Runnable { hideUi() }
+  private val memorySyncTask = object : Runnable {
+    override fun run() {
+      if (VoiceAssistantConfig.isEnabled(prefs)) {
+        LocalMemoryCache.syncAsync(this@VoiceAssistantService, prefs, false)
+      }
+      main.postDelayed(this, LocalMemoryCache.SYNC_INTERVAL_MS)
+    }
+  }
 
   override fun onCreate() {
     super.onCreate()
@@ -129,28 +208,73 @@ class VoiceAssistantService : Service() {
       }
     )
     initSystemTts()
+    LocalMemoryCache.syncAsync(this, prefs, false)
+    main.postDelayed(memorySyncTask, LocalMemoryCache.SYNC_INTERVAL_MS)
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     ensureForeground()
     when (intent?.action ?: ACTION_START) {
       ACTION_STOP -> {
+        sessionSeq.incrementAndGet()
+        activeProcessing = false
+        pendingAutoFollowUp = false
         stopCaptureLoop()
+        stopAllPlayback()
+        abandonAudioFocus()
+        releaseCpuWakeLock()
         stopSelf()
         return START_NOT_STICKY
       }
       ACTION_PAUSE_MIC -> {
+        sessionSeq.incrementAndGet()
+        activeProcessing = false
+        pendingAutoFollowUp = false
         stopCaptureLoop()
+        stopAllPlayback()
+        abandonAudioFocus()
+        releaseCpuWakeLock()
+        overlay?.setThinking(false)
+        publishState(false, "", "", "", "")
+        return START_STICKY
+      }
+      ACTION_FINISH_CAPTURE -> {
+        finishCaptureNow()
+        return START_STICKY
+      }
+      ACTION_RELOAD -> {
+        ArkAgentClient.clearToolsCache()
+        LocalMemoryCache.syncAsync(this, prefs, true)
+        return START_STICKY
+      }
+      ACTION_INTERRUPT -> {
+        sessionSeq.incrementAndGet()
+        activeProcessing = false
+        pendingAutoFollowUp = false
+        stopCaptureLoop()
+        stopAllPlayback()
+        abandonAudioFocus()
+        releaseCpuWakeLock()
+        overlay?.setThinking(false)
+        publishState(false, "", "", "", "")
         return START_STICKY
       }
       ACTION_TRIGGER -> {
         startCaptureSession("按键唤醒")
-        return START_STICKY
+        return if (VoiceAssistantConfig.isEnabled(prefs)) START_STICKY else START_NOT_STICKY
       }
       ACTION_TEXT_QUERY -> {
         val q = intent?.getStringExtra(EXTRA_QUERY_TEXT)?.trim().orEmpty()
-        if (q.isNotEmpty()) processUserQuery(q)
-        return START_STICKY
+        if (q.isNotEmpty()) {
+          val sid = sessionSeq.incrementAndGet()
+          pendingAutoFollowUp = false
+          stopCaptureLoop()
+          stopAllPlayback()
+          activeProcessing = true
+          acquireCpuWakeLock()
+          processUserQuery(sid, q)
+        }
+        return if (VoiceAssistantConfig.isEnabled(prefs)) START_STICKY else START_NOT_STICKY
       }
       else -> {
         if (!VoiceAssistantConfig.isEnabled(prefs)) {
@@ -166,10 +290,14 @@ class VoiceAssistantService : Service() {
 
   override fun onDestroy() {
     super.onDestroy()
+    sessionSeq.incrementAndGet()
     main.removeCallbacks(autoHideTask)
+    main.removeCallbacks(memorySyncTask)
     stopCaptureLoop()
     stopAllPlayback()
+    abandonAudioFocus()
     releaseScreenWakeLock()
+    releaseCpuWakeLock()
     overlay?.hide()
     systemTts?.let {
       try {
@@ -201,7 +329,7 @@ class VoiceAssistantService : Service() {
     else @Suppress("DEPRECATION") Notification.Builder(this)
     val notif = builder
       .setContentTitle("BT QuickLaunch 语音助手")
-      .setContentText("已就绪（长按中键或右上角按钮唤醒）")
+      .setContentText("已就绪（长按 1/2/3 键 0.8 秒或底部按钮唤醒）")
       .setSmallIcon(android.R.drawable.ic_btn_speak_now)
       .setContentIntent(pi)
       .setOngoing(true)
@@ -220,9 +348,38 @@ class VoiceAssistantService : Service() {
           val res = systemTts?.setLanguage(Locale.SIMPLIFIED_CHINESE) ?: TextToSpeech.LANG_NOT_SUPPORTED
           systemTtsReady = res != TextToSpeech.LANG_MISSING_DATA && res != TextToSpeech.LANG_NOT_SUPPORTED
           systemTts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(utteranceId: String?) {}
-            override fun onDone(utteranceId: String?) = scheduleAutoHide(4000)
-            override fun onError(utteranceId: String?) = scheduleAutoHide(4000)
+            override fun onStart(utteranceId: String?) {
+              if (systemTtsSessionId != sessionSeq.get()) return
+              activeSpeaking = true
+            }
+            override fun onDone(utteranceId: String?) {
+              val sid = systemTtsSessionId
+              if (sid != sessionSeq.get()) return
+              activeSpeaking = false
+              val followUp = pendingAutoFollowUp
+              pendingAutoFollowUp = false
+              if (followUp && !appSwitchedInTurn) {
+                main.post {
+                  if (sid == sessionSeq.get() && activeProcessing) {
+                    startCaptureSession("请继续说", isFollowUp = true)
+                  }
+                }
+                return
+              }
+              activeProcessing = false
+              abandonAudioFocus()
+              releaseCpuWakeLock()
+              if (!appSwitchedInTurn) scheduleAutoHide(3500)
+            }
+            override fun onError(utteranceId: String?) {
+              if (systemTtsSessionId != sessionSeq.get()) return
+              activeSpeaking = false
+              activeProcessing = false
+              pendingAutoFollowUp = false
+              abandonAudioFocus()
+              releaseCpuWakeLock()
+              scheduleAutoHide(3500)
+            }
           })
         }
       }
@@ -233,30 +390,50 @@ class VoiceAssistantService : Service() {
     Build.VERSION.SDK_INT < 23 ||
       checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
-  private fun startCaptureSession(reason: String) {
+  private fun startCaptureSession(reason: String, isFollowUp: Boolean = false) {
+    val sid = sessionSeq.incrementAndGet()
     main.removeCallbacks(autoHideTask)
+    pendingAutoFollowUp = false
+    if (!isFollowUp) appSwitchedInTurn = false
     stopAllPlayback()
+    stopCaptureLoop()
     if (!hasMicPermission()) {
+      SiriTonePlayer.playErrorChime()
       publishState(true, "缺少麦克风权限", "", "", "请在桌面或设置中授予录音权限")
       scheduleAutoHide(3500)
       return
     }
-    stopCaptureLoop()
+    acquireCpuWakeLock()
+    requestAudioFocus(exclusive = true)
     wakeScreen()
     SiriTonePlayer.playWakeChime()
     overlay?.setThinking(false)
-    lastUser = ""
-    lastTool = ""
-    lastReply = ""
-    publishState(true, "请说话… ($reason)", "", "", "")
+    if (!isFollowUp) {
+      lastUser = ""
+      lastTool = ""
+      lastReply = ""
+    }
+    publishState(true, if (isFollowUp) "请继续说…" else "请说话… ($reason)", lastUser, lastTool, lastReply)
 
+    abortCapture = false
     capturing = true
-    captureThread = Thread({ runCaptureOnce() }, "va-cloud-capture").apply { start() }
+    activeCapturing = true
+    activeProcessing = true
+    captureThread = Thread({ runCaptureOnce(sid, isFollowUp) }, "va-cloud-capture").apply { start() }
+  }
+
+  private fun finishCaptureNow() {
+    if (!capturing) return
+    abortCapture = false
+    capturing = false
+    activeCapturing = false
   }
 
   @Synchronized
   private fun stopCaptureLoop() {
+    abortCapture = true
     capturing = false
+    activeCapturing = false
     captureThread?.let { t ->
       t.interrupt()
       try {
@@ -266,7 +443,7 @@ class VoiceAssistantService : Service() {
     captureThread = null
   }
 
-  private fun runCaptureOnce() {
+  private fun runCaptureOnce(sessionId: Long, isFollowUp: Boolean) {
     val minBuf = AudioRecord.getMinBufferSize(
       SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
     )
@@ -292,9 +469,16 @@ class VoiceAssistantService : Service() {
         try { candidate.release() } catch (_: Throwable) {}
       }
       if (recorder == null) {
-        main.post {
-          publishState(true, "麦克风打开失败", "", "", "请检查录音权限或占用")
-          scheduleAutoHide(3000)
+        if (sessionId == sessionSeq.get()) {
+          activeProcessing = false
+          SiriTonePlayer.playErrorChime()
+          abandonAudioFocus()
+          releaseCpuWakeLock()
+          main.post {
+            if (sessionId != sessionSeq.get()) return@post
+            publishState(true, "麦克风打开失败", "", "", "请检查录音权限或占用")
+            scheduleAutoHide(3000)
+          }
         }
         return
       }
@@ -307,8 +491,9 @@ class VoiceAssistantService : Service() {
       var totalChunks = 0
       var noiseFloor = 80.0
       var maxRms = 0.0
+      var peakSpeechRms = 0.0
 
-      while (capturing) {
+      while (capturing && sessionId == sessionSeq.get()) {
         val read = recorder.read(chunk, 0, chunk.size)
         if (read <= 0) {
           Thread.sleep(20)
@@ -326,36 +511,61 @@ class VoiceAssistantService : Service() {
         }
         val rms = sqrt(sumSq / read)
         if (rms > maxRms) maxRms = rms
-        val level = max(0.08, min(1.0, (rms - 40.0) / 1200.0)).toFloat()
+        val normDenom = max(800.0, noiseFloor * 3.0)
+        val level = max(0.08, min(1.0, (rms - noiseFloor * 0.5) / normDenom)).toFloat()
         publishAudioLevel(level)
 
         if (!speechStarted && totalChunks <= 3) {
-          noiseFloor = max(40.0, min(350.0, (noiseFloor + rms) * 0.5))
+          noiseFloor = max(40.0, min(4000.0, (noiseFloor + rms) * 0.5))
         }
-        val threshold = max(100.0, noiseFloor * 1.6)
-        if (rms >= threshold) {
+        val startThreshold = max(120.0, noiseFloor * 1.85)
+        if (rms >= startThreshold) {
           if (!speechStarted) {
             speechStarted = true
-            main.post { publishState(true, "正在听你说…", "", "", "") }
+            peakSpeechRms = rms
+            main.post {
+              if (sessionId == sessionSeq.get()) publishState(true, "正在听你说…", "", "", "")
+            }
+          } else if (rms > peakSpeechRms) {
+            peakSpeechRms = rms
           }
           silentChunks = 0
         } else if (speechStarted) {
-          silentChunks++
-          if (silentChunks >= 9) break // ~0.9s silence ends utterance
-        } else if (totalChunks >= 45) {
-          break // ~4.5s waiting for speech
+          val endThreshold = max(120.0, max(noiseFloor * 1.40, peakSpeechRms * 0.30))
+          if (rms >= endThreshold) {
+            silentChunks = 0
+          } else {
+            silentChunks++
+            if (silentChunks >= 5) break // ~0.5s silence ends utterance
+          }
+        } else if (totalChunks >= (if (isFollowUp) 30 else 45)) {
+          break // 3.0s follow-up or 4.5s initial waiting for speech
         }
         if (totalChunks >= 100) break // max 10s
       }
 
-      if (!capturing) return
+      if (abortCapture || sessionId != sessionSeq.get()) return
       capturing = false
+      activeCapturing = false
       val pcmBytes = pcmOut.toByteArray()
-      AppLog.write("ASR_CAPTURE bytes=${pcmBytes.size} maxRms=${maxRms.toInt()}", null)
+      AppLog.write(
+        "ASR_CAPTURE bytes=${pcmBytes.size} noiseFloor=${noiseFloor.toInt()} maxRms=${maxRms.toInt()}",
+        null
+      )
 
       if (maxRms < 30.0 || pcmBytes.size < 3200) {
+        activeProcessing = false
+        abandonAudioFocus()
+        releaseCpuWakeLock()
+        if (isFollowUp) {
+          main.post {
+            if (sessionId == sessionSeq.get()) hideUi()
+          }
+          return
+        }
         SiriTonePlayer.playErrorChime()
         main.post {
+          if (sessionId != sessionSeq.get()) return@post
           publishState(true, "未检测到说话", "", "", "请靠近麦克风再试一次")
           scheduleAutoHide(2500)
         }
@@ -363,12 +573,19 @@ class VoiceAssistantService : Service() {
       }
 
       SiriTonePlayer.playCaptureDoneChime()
-      submitAudioToCloudAsr(pcmBytes)
+      submitAudioToCloudAsr(sessionId, pcmBytes)
     } catch (_: InterruptedException) {
     } catch (t: Throwable) {
       AppLog.write("AUDIO_CAPTURE_ERR ${t.message}", t)
+      if (sessionId == sessionSeq.get()) {
+        activeProcessing = false
+        SiriTonePlayer.playErrorChime()
+        abandonAudioFocus()
+        releaseCpuWakeLock()
+      }
     } finally {
       capturing = false
+      activeCapturing = false
       recorder?.let {
         try { it.stop() } catch (_: Throwable) {}
         try { it.release() } catch (_: Throwable) {}
@@ -376,16 +593,20 @@ class VoiceAssistantService : Service() {
     }
   }
 
-  private fun submitAudioToCloudAsr(pcmBytes: ByteArray) {
+  private fun submitAudioToCloudAsr(sessionId: Long, pcmBytes: ByteArray) {
+    if (sessionId != sessionSeq.get()) return
     overlay?.setThinking(true)
-    main.post { publishState(true, "云端识别中…", "", "", "") }
+    main.post {
+      if (sessionId == sessionSeq.get()) publishState(true, "云端识别中…", "", "", "")
+    }
 
     workerPool.execute {
+      if (sessionId != sessionSeq.get()) return@execute
       try {
         if (VoiceAssistantConfig.useProxyGuard(prefs)) {
           val net = ProxyGuard.check(this)
           if (!net.ready()) {
-            throw IllegalStateException("网络或代理未就绪（${net.summary()}）")
+            throw IllegalStateException("代理未就绪（${net.summary()}）")
           }
         }
         val t0 = SystemClock.elapsedRealtime()
@@ -395,30 +616,44 @@ class VoiceAssistantService : Service() {
           VoiceAssistantConfig.getAsrModel(prefs),
           pcmBytes
         )
+        if (sessionId != sessionSeq.get()) return@execute
         val ms = SystemClock.elapsedRealtime() - t0
         AppLog.write("CLOUD_ASR_OK ms=$ms text=$text", null)
         if (text.isBlank()) {
+          activeProcessing = false
+          SiriTonePlayer.playErrorChime()
+          abandonAudioFocus()
+          releaseCpuWakeLock()
           overlay?.setThinking(false)
           main.post {
+            if (sessionId != sessionSeq.get()) return@post
             publishState(true, "未听清", "", "", "请再说一次")
             scheduleAutoHide(2500)
           }
           return@execute
         }
-        main.post { processUserQuery(text) }
+        main.post {
+          if (sessionId == sessionSeq.get()) processUserQuery(sessionId, text)
+        }
       } catch (e: Exception) {
+        if (sessionId != sessionSeq.get()) return@execute
         overlay?.setThinking(false)
         AppLog.write("CLOUD_ASR_ERR ${e.message}", e)
+        SiriTonePlayer.playErrorChime()
+        val friendly = formatFriendlyError(e)
         main.post {
-          publishState(true, "云端识别失败", "", "", e.message ?: "请检查 ASR 配置")
-          speakReply("抱歉，${e.message}")
+          if (sessionId != sessionSeq.get()) return@post
+          publishState(true, "云端识别失败", "", "", friendly)
+          speakReply(sessionId, friendly, allowCloud = isNetworkConnected())
         }
       }
     }
   }
 
-  private fun processUserQuery(text: String) {
+  private fun processUserQuery(sessionId: Long, text: String) {
+    if (sessionId != sessionSeq.get()) return
     main.removeCallbacks(autoHideTask)
+    appSwitchedInTurn = false
     lastUser = text
     lastTool = ""
     lastReply = ""
@@ -426,16 +661,28 @@ class VoiceAssistantService : Service() {
 
     val direct = LocalAgentTools.tryLocalDirectCommand(this, text)
     if (direct.handled) {
+      if (LocalAgentTools.consumeDismissed()) {
+        hideUi()
+        return
+      }
+      val switched = LocalAgentTools.consumeAppSwitched()
+      appSwitchedInTurn = switched
       overlay?.setThinking(false)
-      lastTool = "本机直达"
-      lastReply = direct.reply
-      publishState(true, "已执行", lastUser, lastTool, lastReply)
-      speakReply(direct.reply)
+      if (switched) {
+        overlay?.hide()
+        publishState(false, "", "", "", "")
+      } else {
+        lastTool = "本机直达"
+        lastReply = direct.reply
+        publishState(true, "已执行", lastUser, lastTool, lastReply)
+      }
+      speakReply(sessionId, direct.reply, allowCloud = isNetworkConnected(), autoFollowUp = false)
       return
     }
 
     overlay?.setThinking(true)
     workerPool.execute {
+      if (sessionId != sessionSeq.get()) return@execute
       try {
         val reply = ArkAgentClient.runTurn(
           this,
@@ -443,40 +690,85 @@ class VoiceAssistantService : Service() {
           text,
           object : ArkAgentClient.Listener {
             override fun onStatus(statusText: String) {
-              publishState(true, statusText, lastUser, lastTool, lastReply)
+              if (sessionId == sessionSeq.get() && !appSwitchedInTurn) {
+                publishState(true, statusText, lastUser, lastTool, lastReply)
+              }
             }
 
             override fun onToolCall(toolDisplayName: String) {
-              lastTool = if (lastTool.isEmpty()) toolDisplayName else "$lastTool -> $toolDisplayName"
-              publishState(true, "调用工具…", lastUser, lastTool, lastReply)
+              if (sessionId == sessionSeq.get()) {
+                if (toolDisplayName.contains("navigate_amap")
+                  || toolDisplayName.contains("launch_desktop_app")
+                  || toolDisplayName.contains("go_home")
+                  || toolDisplayName.contains("clean_background")
+                  || toolDisplayName.contains("lock_screen")) {
+                  appSwitchedInTurn = true
+                  main.post {
+                    overlay?.hide()
+                    publishState(false, "", "", "", "")
+                  }
+                }
+                lastTool = if (lastTool.isEmpty()) toolDisplayName else "$lastTool -> $toolDisplayName"
+                if (!appSwitchedInTurn) {
+                  publishState(true, "调用工具…", lastUser, lastTool, lastReply)
+                }
+              }
             }
           }
         )
+        if (sessionId != sessionSeq.get()) return@execute
+        if (LocalAgentTools.consumeDismissed()) {
+          main.post { if (sessionId == sessionSeq.get()) hideUi() }
+          return@execute
+        }
+        if (LocalAgentTools.consumeAppSwitched()) appSwitchedInTurn = true
+        if (ArkAgentClient.consumeCarNavDispatched()) appSwitchedInTurn = true
         overlay?.setThinking(false)
         lastReply = reply
-        AppLog.write("AGENT_OK len=${reply.length}", null)
-        publishState(true, "豆包回复", lastUser, lastTool, lastReply)
-        speakReply(reply)
+        AppLog.write("AGENT_OK len=${reply.length} switched=$appSwitchedInTurn", null)
+        if (appSwitchedInTurn) {
+          overlay?.hide()
+          publishState(false, "", "", "", "")
+        } else {
+          publishState(true, "豆包回复", lastUser, lastTool, lastReply)
+        }
+        speakReply(sessionId, reply, allowCloud = true, autoFollowUp = !appSwitchedInTurn)
       } catch (e: Exception) {
+        if (sessionId != sessionSeq.get()) return@execute
         overlay?.setThinking(false)
         AppLog.write("AGENT_ERR ${e.message}", e)
-        lastReply = e.message ?: "执行失败"
-        publishState(true, "执行失败", lastUser, lastTool, lastReply)
-        speakReply("抱歉，${e.message}")
+        SiriTonePlayer.playErrorChime()
+        val friendly = formatFriendlyError(e)
+        lastReply = friendly
+        publishState(true, "执行失败", lastUser, lastTool, friendly)
+        speakReply(sessionId, friendly, allowCloud = isNetworkConnected(), autoFollowUp = false)
       }
     }
   }
 
-  private fun speakReply(text: String?) {
+  private fun speakReply(
+    sessionId: Long,
+    text: String?,
+    allowCloud: Boolean = true,
+    autoFollowUp: Boolean = false
+  ) {
+    if (sessionId != sessionSeq.get()) return
     if (!VoiceAssistantConfig.isTtsEnabled(prefs) || text.isNullOrBlank()) {
-      scheduleAutoHide(4500)
+      activeProcessing = false
+      pendingAutoFollowUp = false
+      abandonAudioFocus()
+      releaseCpuWakeLock()
+      if (!appSwitchedInTurn) scheduleAutoHide(4500)
       return
     }
+    pendingAutoFollowUp = autoFollowUp
+    requestAudioFocus(exclusive = false)
     val ttsEndpoint = VoiceAssistantConfig.getTtsEndpoint(prefs)
     val ttsKey = VoiceAssistantConfig.getTtsApiKey(prefs)
-    if (ttsEndpoint.isNotEmpty() && ttsKey.isNotEmpty()) {
+    if (allowCloud && ttsEndpoint.isNotEmpty() && ttsKey.isNotEmpty()) {
       publishAudioLevel(0.45f)
       ttsPool.execute {
+        if (sessionId != sessionSeq.get()) return@execute
         try {
           val outFile = File(cacheDir, "cloud_tts_${System.currentTimeMillis()}.mp3")
           val ok = CloudSpeechClient.synthesizeToFile(
@@ -487,82 +779,135 @@ class VoiceAssistantService : Service() {
             text,
             outFile
           )
+          if (sessionId != sessionSeq.get()) {
+            try { outFile.delete() } catch (_: Throwable) {}
+            return@execute
+          }
           if (ok) {
-            main.post { playCloudAudioFile(outFile) }
+            main.post { playCloudAudioFile(sessionId, outFile, text) }
             return@execute
           }
         } catch (e: Exception) {
           AppLog.write("CLOUD_TTS_ERR ${e.message}", e)
         }
-        speakWithSystemTts(text)
+        if (sessionId == sessionSeq.get()) speakWithSystemTts(sessionId, text)
       }
       return
     }
-    speakWithSystemTts(text)
+    speakWithSystemTts(sessionId, text)
   }
 
-  private fun playCloudAudioFile(file: File) {
-    stopCloudPlayer()
+  private fun playCloudAudioFile(sessionId: Long, file: File, fallbackText: String) {
+    if (sessionId != sessionSeq.get()) {
+      try { file.delete() } catch (_: Throwable) {}
+      return
+    }
+    stopCloudPlayer(keepFile = file)
+    var mp: MediaPlayer? = null
     try {
-      val mp = MediaPlayer().apply {
+      mp = MediaPlayer().apply {
         setAudioAttributes(
           AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setUsage(AudioAttributes.USAGE_ASSISTANT)
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
             .build()
         )
         setDataSource(file.absolutePath)
-        setOnCompletionListener {
+        setOnCompletionListener { player ->
           try { file.delete() } catch (_: Throwable) {}
+          if (mediaPlayer === player) mediaPlayer = null
+          try { player.release() } catch (_: Throwable) {}
+          if (sessionId != sessionSeq.get()) return@setOnCompletionListener
+          activeSpeaking = false
           publishAudioLevel(0.10f)
-          scheduleAutoHide(3500)
+          val followUp = pendingAutoFollowUp
+          pendingAutoFollowUp = false
+          if (followUp && !appSwitchedInTurn) {
+            main.post {
+              if (sessionId == sessionSeq.get()) startCaptureSession("请继续说", isFollowUp = true)
+            }
+            return@setOnCompletionListener
+          }
+          activeProcessing = false
+          abandonAudioFocus()
+          releaseCpuWakeLock()
+          if (!appSwitchedInTurn) scheduleAutoHide(3500)
         }
-        setOnErrorListener { _, _, _ ->
+        setOnErrorListener { player, _, _ ->
           try { file.delete() } catch (_: Throwable) {}
+          if (mediaPlayer === player) mediaPlayer = null
+          try { player.release() } catch (_: Throwable) {}
+          if (sessionId != sessionSeq.get()) return@setOnErrorListener true
+          activeSpeaking = false
+          activeProcessing = false
+          pendingAutoFollowUp = false
           publishAudioLevel(0.10f)
+          abandonAudioFocus()
+          releaseCpuWakeLock()
           scheduleAutoHide(3500)
           true
         }
         prepare()
+        activeSpeaking = true
         start()
       }
       mediaPlayer = mp
     } catch (e: Throwable) {
+      try { mp?.release() } catch (_: Throwable) {}
+      if (mediaPlayer === mp) mediaPlayer = null
+      activeSpeaking = false
       AppLog.write("TTS_PLAY_ERR ${e.message}", e)
-      scheduleAutoHide(3500)
+      try { file.delete() } catch (_: Throwable) {}
+      speakWithSystemTts(sessionId, fallbackText)
     }
   }
 
-  private fun speakWithSystemTts(text: String) {
+  private fun speakWithSystemTts(sessionId: Long, text: String) {
+    if (sessionId != sessionSeq.get()) return
     if (!systemTtsReady || systemTts == null) {
+      activeSpeaking = false
+      activeProcessing = false
+      abandonAudioFocus()
+      releaseCpuWakeLock()
       scheduleAutoHide(4500)
       return
     }
     main.post {
+      if (sessionId != sessionSeq.get()) return@post
       try {
         val params = Bundle().apply {
           putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
         }
+        activeSpeaking = true
+        systemTtsSessionId = sessionId
         systemTts?.speak(text, TextToSpeech.QUEUE_FLUSH, params, "va_reply_${System.currentTimeMillis()}")
       } catch (_: Throwable) {
+        activeSpeaking = false
+        activeProcessing = false
+        abandonAudioFocus()
+        releaseCpuWakeLock()
         scheduleAutoHide(4500)
       }
     }
   }
 
-  private fun stopCloudPlayer() {
+  private fun stopCloudPlayer(keepFile: File? = null) {
+    activeSpeaking = false
     mediaPlayer?.let {
       try { if (it.isPlaying) it.stop() } catch (_: Throwable) {}
       try { it.release() } catch (_: Throwable) {}
     }
     mediaPlayer = null
-    cacheDir.listFiles { f -> f.name.startsWith("cloud_tts_") && f.name.endsWith(".mp3") }
-      ?.forEach { try { it.delete() } catch (_: Throwable) {} }
+    cacheDir.listFiles { f ->
+      f.name.startsWith("cloud_tts_") && f.name.endsWith(".mp3") &&
+        (keepFile == null || f.absolutePath != keepFile.absolutePath)
+    }?.forEach { try { it.delete() } catch (_: Throwable) {} }
   }
 
   private fun stopAllPlayback() {
     stopCloudPlayer()
     try { systemTts?.stop() } catch (_: Throwable) {}
+    activeSpeaking = false
   }
 
   private fun scheduleAutoHide(delayMs: Long) {
@@ -571,11 +916,87 @@ class VoiceAssistantService : Service() {
   }
 
   private fun hideUi() {
+    lastDismissedAtMs = SystemClock.uptimeMillis()
+    sessionSeq.incrementAndGet()
+    activeProcessing = false
+    pendingAutoFollowUp = false
     main.removeCallbacks(autoHideTask)
     stopCaptureLoop()
+    stopAllPlayback()
+    abandonAudioFocus()
     releaseScreenWakeLock()
+    releaseCpuWakeLock()
     overlay?.setThinking(false)
     publishState(false, "", "", "", "")
+  }
+
+  private fun requestAudioFocus(exclusive: Boolean) {
+    val am = getSystemService(AUDIO_SERVICE) as? AudioManager ?: return
+    val gainType = if (exclusive) AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE
+    else AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+    if (Build.VERSION.SDK_INT >= 26) {
+      abandonAudioFocus()
+      val attrs = AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_ASSISTANT)
+        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+        .build()
+      val req = AudioFocusRequest.Builder(gainType)
+        .setAudioAttributes(attrs)
+        .setAcceptsDelayedFocusGain(false)
+        .setOnAudioFocusChangeListener { change ->
+          if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+            stopAllPlayback()
+          }
+        }
+        .build()
+      focusRequest = req
+      hasAudioFocus = am.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+    } else {
+      @Suppress("DEPRECATION")
+      hasAudioFocus = am.requestAudioFocus(null, AudioManager.STREAM_MUSIC, gainType) ==
+        AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+    }
+  }
+
+  private fun abandonAudioFocus() {
+    if (!hasAudioFocus) return
+    val am = getSystemService(AUDIO_SERVICE) as? AudioManager ?: return
+    if (Build.VERSION.SDK_INT >= 26) {
+      focusRequest?.let { try { am.abandonAudioFocusRequest(it) } catch (_: Throwable) {} }
+      focusRequest = null
+    } else {
+      @Suppress("DEPRECATION")
+      try { am.abandonAudioFocus(null) } catch (_: Throwable) {}
+    }
+    hasAudioFocus = false
+  }
+
+  private fun isNetworkConnected(): Boolean {
+    return try {
+      val cm = getSystemService(CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
+      if (Build.VERSION.SDK_INT >= 23) {
+        val net = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(net) ?: return false
+        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+      } else {
+        @Suppress("DEPRECATION")
+        cm.activeNetworkInfo?.isConnected == true
+      }
+    } catch (_: Throwable) {
+      true
+    }
+  }
+
+  private fun formatFriendlyError(t: Throwable): String {
+    val msg = t.message.orEmpty()
+    return when {
+      t is SocketTimeoutException || msg.contains("timeout", ignoreCase = true) -> "识别超时，请再试一次"
+      t is UnknownHostException || !isNetworkConnected() ||
+        msg.contains("connect", ignoreCase = true) || msg.contains("Network", ignoreCase = true) -> "网络未连接"
+      msg.contains("代理未就绪") -> "代理未就绪"
+      msg.contains("401") || msg.contains("403") || msg.contains("API Key") -> "请检查接口密钥配置"
+      else -> "服务暂时不可用"
+    }
   }
 
   @Suppress("DEPRECATION")
@@ -595,6 +1016,22 @@ class VoiceAssistantService : Service() {
       try { if (it.isHeld) it.release() } catch (_: Throwable) {}
     }
     screenWakeLock = null
+  }
+
+  private fun acquireCpuWakeLock() {
+    try {
+      val pm = getSystemService(POWER_SERVICE) as? PowerManager ?: return
+      releaseCpuWakeLock()
+      cpuWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "btquicklaunch:voice_cpu")
+        .apply { acquire(90_000L) }
+    } catch (_: Throwable) {}
+  }
+
+  private fun releaseCpuWakeLock() {
+    cpuWakeLock?.let {
+      try { if (it.isHeld) it.release() } catch (_: Throwable) {}
+    }
+    cpuWakeLock = null
   }
 
   private fun publishAudioLevel(level: Float) {

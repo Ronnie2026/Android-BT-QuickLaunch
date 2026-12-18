@@ -15,35 +15,35 @@ public final class VoiceAssistantChecks {
   public static void main(String[] args) throws Exception {
     testConfigAndHeaders();
     testLocalToolsSchema();
+    testDefaultSlotsMatching();
+    testCloudSpeechWavHeader();
     testMcpStreamableHttpRoundTrip();
-    testVoiceprintDtwMatching();
-    System.out.println("PASS VoiceAssistantConfig, LocalAgentTools, VoiceprintWakeEngine, and McpClient Streamable HTTP");
+    System.out.println("PASS VoiceAssistantConfig, LocalAgentTools, CloudSpeechClient, and McpClient Streamable HTTP");
   }
 
-  private static void testVoiceprintDtwMatching() {
-    // Same spectral contour at different speeds/volumes vs different frequency
-    short[] ref = synthToneSeq(new double[] {400, 900, 600}, 12000, 8000);
-    short[] sameDiffSpeed = synthToneSeq(new double[] {400, 900, 600}, 15000, 4000);
-    short[] diffWord = synthToneSeq(new double[] {2200, 350, 2600}, 12000, 8000);
-
-    float[][] fRef = VoiceprintWakeEngine.extractNormalizedFeatures(ref);
-    float[][] fSame = VoiceprintWakeEngine.extractNormalizedFeatures(sameDiffSpeed);
-    float[][] fDiff = VoiceprintWakeEngine.extractNormalizedFeatures(diffWord);
-
-    check(fRef != null && fSame != null && fDiff != null, "features extracted");
-    double dSame = VoiceprintWakeEngine.dtwDistance(fRef, fSame);
-    double dDiff = VoiceprintWakeEngine.dtwDistance(fRef, fDiff);
-    check(dSame < dDiff, "same contour DTW distance (" + dSame + ") < different (" + dDiff + ")");
+  private static void testDefaultSlotsMatching() {
+    android.content.SharedPreferences emptyPrefs =
+        (android.content.SharedPreferences)
+            java.lang.reflect.Proxy.newProxyInstance(
+                android.content.SharedPreferences.class.getClassLoader(),
+                new Class<?>[] {android.content.SharedPreferences.class},
+                (proxy, method, args) -> {
+                  if ("getString".equals(method.getName()) && args != null && args.length >= 2) {
+                    return args[1];
+                  }
+                  return null;
+                });
+    check(LocalAgentTools.matchSlot(emptyPrefs, "gpt") == 0, "GPT maps to default slot 0");
+    check(LocalAgentTools.matchSlot(emptyPrefs, "高德地图") == 2, "Amap maps to default slot 2");
+    check(LocalAgentTools.matchSlot(emptyPrefs, "豆包") == 3, "Doubao maps to default slot 3");
   }
 
-  private static short[] synthToneSeq(double[] freqs, int totalSamples, double amp) {
-    short[] out = new short[totalSamples];
-    int seg = totalSamples / freqs.length;
-    for (int i = 0; i < totalSamples; i++) {
-      double f = freqs[Math.min(freqs.length - 1, i / seg)];
-      out[i] = (short) (Math.sin(2.0 * Math.PI * f * i / 16000.0) * amp);
-    }
-    return out;
+  private static void testCloudSpeechWavHeader() {
+    byte[] pcm = new byte[320];
+    byte[] wav = CloudSpeechClient.INSTANCE.pcm16ToWav(pcm, 16000, 1);
+    check(wav.length == 44 + pcm.length, "WAV length = 44 + pcm");
+    check(wav[0] == 'R' && wav[1] == 'I' && wav[2] == 'F' && wav[3] == 'F', "RIFF header");
+    check(wav[8] == 'W' && wav[9] == 'A' && wav[10] == 'V' && wav[11] == 'E', "WAVE header");
   }
 
   private static void testConfigAndHeaders() throws Exception {
@@ -70,9 +70,16 @@ public final class VoiceAssistantChecks {
 
   private static void testLocalToolsSchema() throws Exception {
     JSONArray tools = LocalAgentTools.buildToolDefinitions();
-    check(tools.length() == 4, "4 local tools defined");
+    check(tools.length() == 8, "8 local tools defined");
     check(LocalAgentTools.isLocalTool("launch_desktop_app"), "launch_desktop_app recognized");
     check(LocalAgentTools.isLocalTool("clean_background"), "clean_background recognized");
+    check(LocalAgentTools.isLocalTool("adjust_volume"), "adjust_volume recognized");
+    check(LocalAgentTools.isLocalTool("lock_screen"), "lock_screen recognized");
+    check(LocalAgentTools.isLocalTool("navigate_amap"), "navigate_amap recognized");
+    check(LocalAgentTools.isLocalTool("get_device_status"), "get_device_status recognized");
+    check(LocalAgentTools.isLocalTool("dismiss_assistant"), "dismiss_assistant recognized");
+    LocalAgentTools.DirectResult r = LocalAgentTools.tryLocalDirectCommand(null, "让它滚蛋");
+    check(r.handled && LocalAgentTools.consumeDismissed(), "dismiss utterance handled locally");
   }
 
   private static void testMcpStreamableHttpRoundTrip() throws Exception {

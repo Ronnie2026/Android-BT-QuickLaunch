@@ -40,8 +40,22 @@ final class ArkAgentClient {
   }
 
   private static final Map<String, CachedTools> MCP_TOOLS_CACHE = new HashMap<>();
+
+  static void clearToolsCache() {
+    synchronized (MCP_TOOLS_CACHE) {
+      MCP_TOOLS_CACHE.clear();
+    }
+  }
   private static final List<String[]> RECENT_HISTORY = new ArrayList<>();
   private static long lastTurnAtMs = 0L;
+
+  private static volatile boolean carNavDispatched = false;
+
+  static boolean consumeCarNavDispatched() {
+    boolean v = carNavDispatched;
+    carNavDispatched = false;
+    return v;
+  }
 
   interface Listener {
     void onStatus(String statusText);
@@ -61,13 +75,15 @@ final class ArkAgentClient {
 
   static String runTurn(
       Context c, SharedPreferences p, String userText, Listener listener) throws Exception {
+    carNavDispatched = false;
     String apiKey = VoiceAssistantConfig.getArkApiKey(p);
     if (apiKey.isEmpty()) {
       throw new IllegalStateException("请先在设置中配置火山方舟 API Key");
     }
     String endpoint = VoiceAssistantConfig.getArkEndpoint(p);
     String model = VoiceAssistantConfig.getArkModel(p);
-    String systemPrompt = VoiceAssistantConfig.getSystemPrompt(p);
+    String systemPrompt =
+        VoiceAssistantConfig.getSystemPrompt(p) + LocalMemoryCache.formatAddressContext(p);
 
     if (VoiceAssistantConfig.useProxyGuard(p)) {
       ProxyGuard.Status net = ProxyGuard.check(c);
@@ -113,6 +129,7 @@ final class ArkAgentClient {
 
     JSONArray messages = new JSONArray();
     messages.put(new JSONObject().put("role", "system").put("content", systemPrompt));
+    StringBuilder turnPoiNotes = new StringBuilder();
     synchronized (RECENT_HISTORY) {
       long now = System.currentTimeMillis();
       if (now - lastTurnAtMs > HISTORY_TTL_MS) {
@@ -160,9 +177,13 @@ final class ArkAgentClient {
       if (toolCalls == null || toolCalls.length() == 0) {
         String content = message.optString("content", "").trim();
         String finalReply = content.isEmpty() ? "已完成操作" : content;
+        String historyReply =
+            turnPoiNotes.length() > 0
+                ? finalReply + "\n[上轮高德搜索候选坐标，仅作下轮确认后直接下发参考，勿播报]\n" + turnPoiNotes
+                : finalReply;
         synchronized (RECENT_HISTORY) {
           lastTurnAtMs = System.currentTimeMillis();
-          RECENT_HISTORY.add(new String[] {userText, finalReply});
+          RECENT_HISTORY.add(new String[] {userText, historyReply});
           while (RECENT_HISTORY.size() > MAX_HISTORY_PAIRS) {
             RECENT_HISTORY.remove(0);
           }
@@ -196,6 +217,20 @@ final class ArkAgentClient {
           if (listener != null) listener.onToolCall(srvLabel + ": " + binding.originalToolName);
           try {
             result = McpClient.callTool(binding.server, binding.originalToolName, args);
+            if ("tesla_navigate_stops".equals(binding.originalToolName)
+                && result != null
+                && result.contains("\"ok\": true")) {
+              carNavDispatched = true;
+            }
+            if ("amap_poi_search".equals(binding.originalToolName) && result != null) {
+              appendPoiCandidateSummary(turnPoiNotes, args.optString("keywords", ""), result);
+            }
+            if ("save_memory".equals(binding.originalToolName)
+                || "delete_memory".equals(binding.originalToolName)
+                || "save_place".equals(binding.originalToolName)
+                || "delete_place".equals(binding.originalToolName)) {
+              LocalMemoryCache.syncAsync(c, p, true);
+            }
           } catch (Exception e) {
             invalidateToolsCache(binding.server);
             result = "MCP 工具调用失败: " + e.getMessage();
@@ -212,6 +247,32 @@ final class ArkAgentClient {
       }
     }
     return "工具调用轮次已达上限，请简化指令后再试。";
+  }
+
+  private static void appendPoiCandidateSummary(
+      StringBuilder out, String keywords, String rawResult) {
+    if (out == null || rawResult == null || rawResult.trim().isEmpty()) return;
+    try {
+      JSONObject obj = new JSONObject(rawResult);
+      JSONArray pois = obj.optJSONArray("pois");
+      if (pois == null || pois.length() == 0) return;
+      int limit = Math.min(pois.length(), 4);
+      if (keywords != null && !keywords.trim().isEmpty()) {
+        out.append("搜索「").append(keywords.trim()).append("」:\n");
+      }
+      for (int i = 0; i < limit; i++) {
+        JSONObject p = pois.optJSONObject(i);
+        if (p == null) continue;
+        String name = p.optString("name", "").trim();
+        String loc = p.optString("location", "").trim();
+        String addr = p.optString("address", "").trim();
+        if (name.isEmpty() || loc.isEmpty()) continue;
+        out.append("- ").append(name).append(" | location=").append(loc);
+        if (!addr.isEmpty()) out.append(" | addr=").append(addr);
+        out.append('\n');
+      }
+    } catch (Throwable ignored) {
+    }
   }
 
   private static List<McpClient.McpTool> getCachedOrFetchTools(
@@ -261,24 +322,26 @@ final class ArkAgentClient {
   private static JSONObject postChatCompletions(String endpoint, String apiKey, JSONObject body)
       throws Exception {
     HttpURLConnection conn = (HttpURLConnection) new URL(endpoint).openConnection();
-    conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
-    conn.setReadTimeout(READ_TIMEOUT_MS);
-    conn.setRequestMethod("POST");
-    conn.setDoOutput(true);
-    conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
-    conn.setRequestProperty("Authorization", "Bearer " + apiKey);
-    try (OutputStream os = conn.getOutputStream()) {
-      os.write(body.toString().getBytes(StandardCharsets.UTF_8));
-    }
-    int code = conn.getResponseCode();
-    if (code < 200 || code >= 300) {
-      String err = readStream(conn.getErrorStream());
+    try {
+      conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+      conn.setReadTimeout(READ_TIMEOUT_MS);
+      conn.setRequestMethod("POST");
+      conn.setDoOutput(true);
+      conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+      conn.setRequestProperty("Authorization", "Bearer " + apiKey);
+      try (OutputStream os = conn.getOutputStream()) {
+        os.write(body.toString().getBytes(StandardCharsets.UTF_8));
+      }
+      int code = conn.getResponseCode();
+      if (code < 200 || code >= 300) {
+        String err = readStream(conn.getErrorStream());
+        throw new IOException("火山方舟 API 错误 (" + code + "): " + err);
+      }
+      String respText = readStream(conn.getInputStream());
+      return new JSONObject(respText);
+    } finally {
       conn.disconnect();
-      throw new IOException("火山方舟 API 错误 (" + code + "): " + err);
     }
-    String respText = readStream(conn.getInputStream());
-    conn.disconnect();
-    return new JSONObject(respText);
   }
 
   private static String readStream(InputStream in) throws IOException {

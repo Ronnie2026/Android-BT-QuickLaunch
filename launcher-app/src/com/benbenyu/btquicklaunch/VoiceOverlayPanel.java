@@ -16,8 +16,10 @@ import android.graphics.Typeface;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
 import android.view.animation.LinearInterpolator;
@@ -51,6 +53,7 @@ final class VoiceOverlayPanel {
   private TextView toolText;
   private TextView replyText;
   private boolean attached = false;
+  private long attachedAtMs = 0L;
 
   VoiceOverlayPanel(Context context, Actions actions) {
     this.appContext = context.getApplicationContext();
@@ -91,7 +94,9 @@ final class VoiceOverlayPanel {
                     Build.VERSION.SDK_INT >= 26
                         ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
                         : WindowManager.LayoutParams.TYPE_PHONE,
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                        | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
                         | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
                         | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
                         | WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED,
@@ -101,6 +106,7 @@ final class VoiceOverlayPanel {
             try {
               wm.addView(rootView, lp);
               attached = true;
+              attachedAtMs = SystemClock.uptimeMillis();
             } catch (Throwable t) {
               AppLog.write("OVERLAY_ADD_ERR " + t.getMessage(), t);
               return;
@@ -182,6 +188,17 @@ final class VoiceOverlayPanel {
     card.setOrientation(LinearLayout.VERTICAL);
     card.setPadding(dp(16), dp(14), dp(16), dp(14));
     card.setBackground(IosUi.roundRect(0xEB1C1C1E, 18, appContext));
+    card.setOnTouchListener(
+        (v, ev) -> {
+          if (ev != null
+              && ev.getActionMasked() == MotionEvent.ACTION_OUTSIDE
+              && SystemClock.uptimeMillis() - attachedAtMs > 250L) {
+            if (actions != null) actions.onDismiss();
+            else hide();
+            return true;
+          }
+          return false;
+        });
 
     LinearLayout top = new LinearLayout(appContext);
     top.setGravity(Gravity.CENTER_VERTICAL);
@@ -190,18 +207,6 @@ final class VoiceOverlayPanel {
     statusText.setTypeface(Typeface.DEFAULT_BOLD);
     statusText.setTextColor(0xff0a84ff);
     top.addView(statusText, new LinearLayout.LayoutParams(0, -2, 1f));
-
-    TextView closeBtn = new TextView(appContext);
-    closeBtn.setText("关闭");
-    closeBtn.setTextSize(13);
-    closeBtn.setTextColor(0xffaeaeb2);
-    closeBtn.setPadding(dp(10), dp(4), dp(4), dp(4));
-    closeBtn.setOnClickListener(
-        v -> {
-          hide();
-          if (actions != null) actions.onDismiss();
-        });
-    top.addView(closeBtn);
     card.addView(top);
 
     waveformView = new SiriWaveformView(appContext);
@@ -236,21 +241,42 @@ final class VoiceOverlayPanel {
     card.addView(scroll, sp);
 
     LinearLayout bottom = new LinearLayout(appContext);
-    bottom.setGravity(Gravity.END);
-    bottom.setPadding(0, dp(10), 0, 0);
+    bottom.setOrientation(LinearLayout.HORIZONTAL);
+    bottom.setGravity(Gravity.CENTER_VERTICAL);
+    bottom.setPadding(0, dp(12), 0, 0);
+
+    TextView closeBtn = new TextView(appContext);
+    closeBtn.setText("退出关闭");
+    closeBtn.setTextSize(15);
+    closeBtn.setTypeface(Typeface.DEFAULT_BOLD);
+    closeBtn.setGravity(Gravity.CENTER);
+    closeBtn.setTextColor(Color.WHITE);
+    closeBtn.setBackground(IosUi.roundRect(0xff3a3a3c, 14, appContext));
+    closeBtn.setMinHeight(dp(44));
+    closeBtn.setPadding(dp(16), dp(10), dp(16), dp(10));
+    closeBtn.setOnClickListener(
+        v -> {
+          if (actions != null) actions.onDismiss();
+          else hide();
+        });
+    LinearLayout.LayoutParams closeLp = new LinearLayout.LayoutParams(0, -2, 1f);
+    closeLp.rightMargin = dp(10);
+    bottom.addView(closeBtn, closeLp);
 
     TextView speakBtn = new TextView(appContext);
     speakBtn.setText("继续对话");
-    speakBtn.setTextSize(13);
+    speakBtn.setTextSize(15);
     speakBtn.setTypeface(Typeface.DEFAULT_BOLD);
+    speakBtn.setGravity(Gravity.CENTER);
     speakBtn.setTextColor(Color.WHITE);
-    speakBtn.setBackground(IosUi.roundRect(0xff0a84ff, 12, appContext));
-    speakBtn.setPadding(dp(14), dp(7), dp(14), dp(7));
+    speakBtn.setBackground(IosUi.roundRect(0xff0a84ff, 14, appContext));
+    speakBtn.setMinHeight(dp(44));
+    speakBtn.setPadding(dp(16), dp(10), dp(16), dp(10));
     speakBtn.setOnClickListener(
         v -> {
           if (actions != null) actions.onSpeakAgain();
         });
-    bottom.addView(speakBtn);
+    bottom.addView(speakBtn, new LinearLayout.LayoutParams(0, -2, 1f));
     card.addView(bottom);
 
     rootView = card;
@@ -373,8 +399,12 @@ final class VoiceOverlayPanel {
   /** Multi-ribbon flowing Siri-style audio waveform driven by live microphone energy. */
   static final class SiriWaveformView extends View {
     private static final int[] WAVE_COLORS = {0xFFFF2E93, 0xFFA855F7, 0xFF3B82F6, 0xFF06B6D4};
+    private static final int[] PRIMARY_GRADIENT_COLORS = {
+      0x00FF2E93, 0xFFFF2E93, 0xFF3B82F6, 0xFF06B6D4, 0x0006B6D4
+    };
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
+    private LinearGradient primaryShader;
     private ValueAnimator animator;
     private float phase = 0f;
     private float targetLevel = 0.12f;
@@ -413,6 +443,17 @@ final class VoiceOverlayPanel {
     }
 
     @Override
+    protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+      super.onSizeChanged(w, h, oldw, oldh);
+      if (w > 0) {
+        primaryShader =
+            new LinearGradient(0, 0, w, 0, PRIMARY_GRADIENT_COLORS, null, Shader.TileMode.CLAMP);
+      } else {
+        primaryShader = null;
+      }
+    }
+
+    @Override
     protected void onDraw(Canvas canvas) {
       super.onDraw(canvas);
       int w = getWidth();
@@ -432,19 +473,7 @@ final class VoiceOverlayPanel {
         paint.setColor(WAVE_COLORS[layer]);
         paint.setAlpha(layer == 0 ? 235 : 155);
         paint.setStrokeWidth((layer == 0 ? 2.4f : 1.7f) * d);
-        if (layer == 0) {
-          paint.setShader(
-              new LinearGradient(
-                  0,
-                  0,
-                  w,
-                  0,
-                  new int[] {0x00FF2E93, 0xFFFF2E93, 0xFF3B82F6, 0xFF06B6D4, 0x0006B6D4},
-                  null,
-                  Shader.TileMode.CLAMP));
-        } else {
-          paint.setShader(null);
-        }
+        paint.setShader(layer == 0 ? primaryShader : null);
 
         int steps = 48;
         for (int i = 0; i <= steps; i++) {

@@ -11,6 +11,8 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.net.URI
 import java.net.URL
 import java.nio.ByteBuffer
@@ -31,6 +33,7 @@ import org.json.JSONObject
 internal object CloudSpeechClient {
   private const val CONNECT_TIMEOUT_MS = 10_000
   private const val READ_TIMEOUT_MS = 30_000
+  private const val MAX_WS_FRAME_BYTES = 4 * 1024 * 1024
 
   fun pcm16ToWav(pcm: ByteArray, sampleRate: Int = 16_000, channels: Int = 1): ByteArray {
     val byteRate = sampleRate * channels * 2
@@ -99,15 +102,25 @@ internal object CloudSpeechClient {
     resourceId: String,
     pcm16: ByteArray
   ): String {
-    val wsUrl = endpoint.replaceFirst("https://", "wss://").replaceFirst("http://", "ws://")
+    val wsUrl = endpoint
+      .replaceFirst(Regex("^https://", RegexOption.IGNORE_CASE), "wss://")
+      .replaceFirst(Regex("^http://", RegexOption.IGNORE_CASE), "ws://")
     val uri = URI(wsUrl)
     val host = uri.host ?: "openspeech.bytedance.com"
     val port = if (uri.port > 0) uri.port else 443
     val path = if (uri.rawPath.isNullOrEmpty()) "/api/v3/sauc/bigmodel_nostream" else uri.rawPath
 
-    val socket = (SSLSocketFactory.getDefault().createSocket(host, port) as SSLSocket).apply {
-      soTimeout = READ_TIMEOUT_MS
-      startHandshake()
+    val rawSocket = Socket()
+    val socket: SSLSocket
+    try {
+      rawSocket.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
+      socket = ((SSLSocketFactory.getDefault() as SSLSocketFactory).createSocket(rawSocket, host, port, true) as SSLSocket).apply {
+        soTimeout = READ_TIMEOUT_MS
+        startHandshake()
+      }
+    } catch (e: Exception) {
+      try { rawSocket.close() } catch (_: Throwable) {}
+      throw e
     }
 
     try {
@@ -201,8 +214,13 @@ internal object CloudSpeechClient {
         val compression = wsPayload[2].toInt() and 0x0f
 
         if (msgType == 0x0f) { // Error frame
-          val errSize = ByteBuffer.wrap(wsPayload, 8, 4).order(ByteOrder.BIG_ENDIAN).int
-          val errStr = String(wsPayload, 12, minOf(errSize, wsPayload.size - 12), StandardCharsets.UTF_8)
+          val errStr = if (wsPayload.size >= 12) {
+            val errSize = ByteBuffer.wrap(wsPayload, 8, 4).order(ByteOrder.BIG_ENDIAN).int
+            val safeLen = maxOf(0, minOf(errSize, wsPayload.size - 12))
+            String(wsPayload, 12, safeLen, StandardCharsets.UTF_8)
+          } else {
+            "code=${ByteBuffer.wrap(wsPayload, 4, 4).order(ByteOrder.BIG_ENDIAN).int}"
+          }
           throw IOException("火山 ASR 错误: $errStr")
         }
 
@@ -211,7 +229,7 @@ internal object CloudSpeechClient {
           if (wsPayload.size < sizeOffset + 4) continue
           val pSize = ByteBuffer.wrap(wsPayload, sizeOffset, 4).order(ByteOrder.BIG_ENDIAN).int
           val dataStart = sizeOffset + 4
-          if (wsPayload.size < dataStart + pSize) continue
+          if (pSize < 0 || wsPayload.size < dataStart + pSize) continue
           var rawJson = wsPayload.copyOfRange(dataStart, dataStart + pSize)
           if (compression == 1) rawJson = gunzip(rawJson)
           val json = JSONObject(String(rawJson, StandardCharsets.UTF_8))
@@ -280,6 +298,7 @@ internal object CloudSpeechClient {
           if (b64.isNotEmpty()) {
             audioOut.write(Base64.decode(b64, Base64.DEFAULT))
           }
+          if (respCode == 20000000) break
         }
       }
       val bytes = audioOut.toByteArray()
@@ -395,14 +414,19 @@ internal object CloudSpeechClient {
   }
 
   private fun readWsFrame(inp: DataInputStream): ByteArray? {
+    var fragmentBuf: ByteArrayOutputStream? = null
     while (true) {
       val b0 = try { inp.readUnsignedByte() } catch (_: Exception) { return null }
       val b1 = inp.readUnsignedByte()
+      val fin = (b0 and 0x80) != 0
       val opcode = b0 and 0x0f
       val masked = (b1 and 0x80) != 0
       var len = (b1 and 0x7f).toLong()
       if (len == 126L) len = inp.readUnsignedShort().toLong()
       else if (len == 127L) len = inp.readLong()
+      if (len < 0 || len > MAX_WS_FRAME_BYTES) {
+        throw IOException("WebSocket 帧大小异常: $len")
+      }
       val mask = if (masked) ByteArray(4).also { inp.readFully(it) } else null
       val data = ByteArray(len.toInt())
       if (data.isNotEmpty()) inp.readFully(data)
@@ -411,6 +435,22 @@ internal object CloudSpeechClient {
       }
       if (opcode == 0x08) return null // Close
       if (opcode == 0x09 || opcode == 0x0a) continue // Ping / Pong
+      if (!fin) {
+        val buf = fragmentBuf ?: ByteArrayOutputStream().also { fragmentBuf = it }
+        if (buf.size() + data.size > MAX_WS_FRAME_BYTES) {
+          throw IOException("WebSocket 分片消息过大")
+        }
+        buf.write(data)
+        continue
+      }
+      val buf = fragmentBuf
+      if (buf != null) {
+        if (buf.size() + data.size > MAX_WS_FRAME_BYTES) {
+          throw IOException("WebSocket 分片消息过大")
+        }
+        buf.write(data)
+        return buf.toByteArray()
+      }
       return data
     }
   }

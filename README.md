@@ -23,11 +23,11 @@ The phone runs this launcher as its default home screen. A paired Bluetooth keyp
 ## Features
 
 - Adaptive landscape and portrait home screen with four configurable app slots (4-column row in landscape, 2×2 grid in portrait); long-press to swap slots
-- Built-in voice assistant with offline `sherpa-onnx` wake-word detection, instant voice app launching, Volcano Engine Ark (Doubao) cloud reasoning, and configurable remote MCP servers (Streamable HTTP & HTTP+SSE)
+- Built-in Kotlin cloud voice assistant (on-demand 16 kHz mic capture with zero idle wakelock; long-press any of keys 1/2/3 for 800 ms or the bottom microphone bar): Volcengine Seed-ASR 2.0 WebSocket & Seed-TTS 2.0 HTTP (with OpenAI-compatible and system TTS fallbacks), instant local device commands, Volcano Engine Ark (Doubao) tool calling, phone-side places/memory cache, and configurable remote MCP servers (Streamable HTTP & HTTP+SSE)
 - Dual-channel SMS forwarding (Bark for iOS push + custom Webhook): independent enable/disable/test controls in General Settings, simultaneous delivery, `_id`-based deduplication, and persistent retry queue with wake-lock protection
-- Bluetooth keypad shortcuts: double-press key 1/2/3 to open the first three slots; press all three keys to clear background apps and return home
-- ChatGPT / Gemini voice launch with local network and VPN/proxy checks; recognizes the Clash Meta app or a native mihomo/clash core (soft-router transparent proxy), starts Clash Meta when needed and re-checks (no external connectivity probes)
-- Successful background cleanup displays Patrick Star with a large “搞定了” caption and an optional system confirmation tone; triggered by holding/double-tapping X or pressing all three keyboard keys.
+- Bluetooth keypad shortcuts: double-press key 1/2/3 to open the first three slots; long-press (800 ms) any of keys 1/2/3 to wake the voice assistant when enabled; press all three keys to clear background apps and return home
+- ChatGPT / Gemini / Claude proxy guard with local network and VPN/proxy checks: recognizes the Clash Meta app or a native mihomo/clash core (soft-router transparent proxy), starts Clash Meta when needed and re-checks, and optionally verifies the active exit-node region (reading Clash Meta local metadata via `su -M` first, with external trace fallback via the local proxy port)
+- Successful background cleanup displays Patrick Star with an `Apps Cleared` caption and an optional system confirmation tone; triggered by holding/double-tapping X or pressing all three keyboard keys.
 - Doubao automatically clicks its phone control after launch, using accessibility nodes in its portrait interface. Account quota limits still apply.
 - Doubao waits for a stable phone-button location after rotation and confirms the call screen before stopping; up to three attempts alternate node clicks and gestures at the detected button.
 - Gemini Live uses the detected button bounds for a gesture click and confirms current Live controls before stopping, with bounded retries; no fixed screen coordinates.
@@ -64,10 +64,16 @@ See [docs/STATUS.md](docs/STATUS.md) for what has and has not been verified.
 
 ## Build
 
-Requirements: Windows PowerShell, JDK 17, Android SDK platform 30 and build-tools (or the local `.tools` cache).
+Requirements: Windows PowerShell (or macOS bash), JDK 17, Kotlin compiler (`build-home.ps1` downloads `kotlinc` automatically if missing; macOS uses `brew install kotlin`), Android SDK platform 30 and build-tools (or the local `.tools` cache).
 
 ```powershell
+# Windows
 .\build-home.ps1
+```
+
+```bash
+# macOS
+./build-mac.sh
 ```
 
 Output: `dist/BT-QuickLaunch-v<version>.apk`. A local signing key is generated in `.keys/` on first build. Keep it private and reuse it so updates can install over each other.
@@ -75,7 +81,7 @@ Output: `dist/BT-QuickLaunch-v<version>.apk`. A local signing key is generated i
 ## Install
 
 ```bash
-adb install -r dist/BT-QuickLaunch-v1.7.5.apk
+adb install -r dist/BT-QuickLaunch-v1.8.8.apk
 adb shell cmd package set-home-activity com.benbenyu.btquicklaunch/.MainActivity
 ```
 
@@ -96,9 +102,10 @@ Before development, read [AGENTS.md](AGENTS.md) and [CONTRIBUTING.md](CONTRIBUTI
 
 | Path | Content |
 |---|---|
-| `launcher-app/` | Android app sources, manifest, resources, device checks |
+| `launcher-app/` | Android app sources (Java + Kotlin), manifest, resources, device checks |
+| `mcpserver/` | Companion Python `mcp` 2.x + `uvicorn` cloud MCP server (places, memories, Amap, Bark reminders, Tesla nav bridge, web console) |
 | `phone-config/` | Magisk boot script and device QA scripts |
-| `build-home.ps1` | Build and sign script |
+| `build-home.ps1` / `build-mac.sh` | Windows and macOS build & sign scripts |
 | `release.ps1` | Automated GitHub Release publisher (with optional `-IncludeGitee`) |
 | `docs/` | Architecture, project status, and README screenshots (`docs/images/`) |
 | `CONTRIBUTING.md` | Contribution rules (READMEs must stay in sync) |

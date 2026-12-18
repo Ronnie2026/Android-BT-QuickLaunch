@@ -146,53 +146,52 @@ final class McpClient {
       throws Exception {
     HttpURLConnection conn =
         (HttpURLConnection) new URL(server.url.trim()).openConnection();
-    conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
-    conn.setReadTimeout(READ_TIMEOUT_MS);
-    conn.setRequestMethod("POST");
-    conn.setDoOutput(true);
-    conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
-    conn.setRequestProperty("Accept", "application/json, text/event-stream");
-    applyHeaders(conn, server.headers);
-    if (sessionId.get() != null && !sessionId.get().isEmpty()) {
-      conn.setRequestProperty("Mcp-Session-Id", sessionId.get());
-    }
+    try {
+      conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+      conn.setReadTimeout(READ_TIMEOUT_MS);
+      conn.setRequestMethod("POST");
+      conn.setDoOutput(true);
+      conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+      conn.setRequestProperty("Accept", "application/json, text/event-stream");
+      applyHeaders(conn, server.headers);
+      if (sessionId.get() != null && !sessionId.get().isEmpty()) {
+        conn.setRequestProperty("Mcp-Session-Id", sessionId.get());
+      }
 
-    byte[] bodyBytes = payload.toString().getBytes(StandardCharsets.UTF_8);
-    try (OutputStream os = conn.getOutputStream()) {
-      os.write(bodyBytes);
-    }
+      byte[] bodyBytes = payload.toString().getBytes(StandardCharsets.UTF_8);
+      try (OutputStream os = conn.getOutputStream()) {
+        os.write(bodyBytes);
+      }
 
-    int code = conn.getResponseCode();
-    String respSession = conn.getHeaderField("Mcp-Session-Id");
-    if (respSession != null && !respSession.trim().isEmpty()) {
-      sessionId.set(respSession.trim());
-    }
-    if (code == 404 || code == 405) {
-      conn.disconnect();
-      throw new HttpFallbackException("HTTP " + code + "，尝试回退到 SSE 传输");
-    }
-    if (code < 200 || code >= 300) {
-      String err = readStream(conn.getErrorStream());
-      conn.disconnect();
-      throw new IOException("MCP HTTP 错误 " + code + (err.isEmpty() ? "" : ": " + err));
-    }
-    if (!expectResponse || code == 202 || code == 204) {
-      conn.disconnect();
-      return new JSONObject();
-    }
+      int code = conn.getResponseCode();
+      String respSession = conn.getHeaderField("Mcp-Session-Id");
+      if (respSession != null && !respSession.trim().isEmpty()) {
+        sessionId.set(respSession.trim());
+      }
+      if (code == 404 || code == 405) {
+        throw new HttpFallbackException("HTTP " + code + "，尝试回退到 SSE 传输");
+      }
+      if (code < 200 || code >= 300) {
+        String err = readStream(conn.getErrorStream());
+        throw new IOException("MCP HTTP 错误 " + code + (err.isEmpty() ? "" : ": " + err));
+      }
+      if (!expectResponse || code == 202 || code == 204) {
+        return new JSONObject();
+      }
 
-    String contentType = conn.getContentType();
-    if (contentType != null && contentType.toLowerCase().contains("text/event-stream")) {
-      int targetId = payload.optInt("id", -1);
-      JSONObject found = readSseUntilId(conn.getInputStream(), targetId);
+      String contentType = conn.getContentType();
+      if (contentType != null && contentType.toLowerCase().contains("text/event-stream")) {
+        int targetId = payload.optInt("id", -1);
+        JSONObject found = readSseUntilId(conn.getInputStream(), targetId);
+        if (found == null) throw new IOException("MCP SSE 响应未包含目标 JSON-RPC 结果");
+        return found;
+      }
+      String text = readStream(conn.getInputStream());
+      if (text.trim().isEmpty()) return new JSONObject();
+      return new JSONObject(text);
+    } finally {
       conn.disconnect();
-      if (found == null) throw new IOException("MCP SSE 响应未包含目标 JSON-RPC 结果");
-      return found;
     }
-    String text = readStream(conn.getInputStream());
-    conn.disconnect();
-    if (text.trim().isEmpty()) return new JSONObject();
-    return new JSONObject(text);
   }
 
   private static List<McpTool> executeOverSse(
@@ -340,24 +339,25 @@ final class McpClient {
       VoiceAssistantConfig.McpServerConfig server, String postUrl, JSONObject payload)
       throws Exception {
     HttpURLConnection conn = (HttpURLConnection) new URL(postUrl).openConnection();
-    conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
-    conn.setReadTimeout(READ_TIMEOUT_MS);
-    conn.setRequestMethod("POST");
-    conn.setDoOutput(true);
-    conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
-    applyHeaders(conn, server.headers);
-    try (OutputStream os = conn.getOutputStream()) {
-      os.write(payload.toString().getBytes(StandardCharsets.UTF_8));
-    }
-    int code = conn.getResponseCode();
-    if (code < 200 || code >= 300) {
-      String err = readStream(conn.getErrorStream());
+    try {
+      conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+      conn.setReadTimeout(READ_TIMEOUT_MS);
+      conn.setRequestMethod("POST");
+      conn.setDoOutput(true);
+      conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+      applyHeaders(conn, server.headers);
+      try (OutputStream os = conn.getOutputStream()) {
+        os.write(payload.toString().getBytes(StandardCharsets.UTF_8));
+      }
+      int code = conn.getResponseCode();
+      if (code < 200 || code >= 300) {
+        String err = readStream(conn.getErrorStream());
+        throw new IOException("MCP POST 失败 (" + code + "): " + err);
+      }
+      return readStream(conn.getInputStream());
+    } finally {
       conn.disconnect();
-      throw new IOException("MCP POST 失败 (" + code + "): " + err);
     }
-    String body = readStream(conn.getInputStream());
-    conn.disconnect();
-    return body;
   }
 
   private static String resolveEndpointUrl(String baseUrl, String endpointData) throws Exception {
@@ -409,7 +409,7 @@ final class McpClient {
     params.put("capabilities", new JSONObject());
     JSONObject clientInfo = new JSONObject();
     clientInfo.put("name", "BT-QuickLaunch");
-    clientInfo.put("version", "1.9.0");
+    clientInfo.put("version", "1.8.8");
     params.put("clientInfo", clientInfo);
     req.put("params", params);
     return req;

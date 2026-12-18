@@ -6,6 +6,8 @@ import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.location.Location;
+import android.location.LocationManager;
 import android.media.AudioManager;
 import android.net.Uri;
 import android.os.BatteryManager;
@@ -25,10 +27,25 @@ final class LocalAgentTools {
   static final String EXTRA_VOICE_PKG = "voice_launch_pkg";
   static final String EXTRA_VOICE_AUTO_SPEAK = "voice_launch_auto_speak";
 
-  private static final String[] DEFAULT_NAMES = {"豆包", "Claude", "高德地图", "ChatGPT"};
-  private static final String[] DEFAULT_PKGS = {
-    "com.larus.nova", "com.anthropic.claude", "com.autonavi.minimap", "com.openai.chatgpt"
+  static final String[] DEFAULT_NAMES = {"GPT", "DIIPlay", "高德地图", "豆包"};
+  static final String[] DEFAULT_PKGS = {
+    "com.openai.chatgpt", "com.shihab.diplay", "com.autonavi.minimap", "com.larus.nova"
   };
+
+  private static volatile boolean appSwitchedFlag = false;
+  private static volatile boolean dismissedFlag = false;
+
+  static boolean consumeAppSwitched() {
+    boolean v = appSwitchedFlag;
+    appSwitchedFlag = false;
+    return v;
+  }
+
+  static boolean consumeDismissed() {
+    boolean v = dismissedFlag;
+    dismissedFlag = false;
+    return v;
+  }
 
   static final class DirectResult {
     final boolean handled;
@@ -51,6 +68,14 @@ final class LocalAgentTools {
     if (raw.isEmpty()) return new DirectResult(false, "");
     String norm = normalizeUtterance(raw);
     if (norm.isEmpty()) return new DirectResult(false, "");
+
+    // 0. Dismiss / exit voice assistant immediately
+    appSwitchedFlag = false;
+    dismissedFlag = false;
+    if (isDismissUtterance(norm)) {
+      dismissedFlag = true;
+      return new DirectResult(true, "");
+    }
 
     // 1. Home / Back to launcher
     if (matchesAny(norm, "回到桌面", "回桌面", "返回桌面", "主屏幕", "主页", "桌面")) {
@@ -90,6 +115,57 @@ final class LocalAgentTools {
       }
     }
     return new DirectResult(false, "");
+  }
+
+  private static boolean isDismissUtterance(String norm) {
+    if (matchesAny(
+        norm,
+        "退下",
+        "退下吧",
+        "滚",
+        "滚蛋",
+        "滚吧",
+        "走开",
+        "停止",
+        "停",
+        "停下",
+        "暂停",
+        "退出",
+        "关闭",
+        "关掉",
+        "闭嘴",
+        "别说了",
+        "不要说了",
+        "安静",
+        "不用了",
+        "不需要",
+        "不需要了",
+        "算了",
+        "没事了",
+        "没事",
+        "取消",
+        "结束",
+        "结束对话",
+        "再见",
+        "拜拜",
+        "歇着吧",
+        "回去吧",
+        "下线")) {
+      return true;
+    }
+    if (norm.length() <= 10) {
+      return norm.contains("滚蛋")
+          || norm.contains("退下")
+          || norm.contains("闭嘴")
+          || norm.contains("别说了")
+          || norm.contains("不要说了")
+          || norm.contains("不用了")
+          || norm.contains("没事了")
+          || norm.contains("退出语音")
+          || norm.contains("停止语音")
+          || norm.contains("关闭语音");
+    }
+    return false;
   }
 
   private static String normalizeUtterance(String raw) {
@@ -246,7 +322,7 @@ final class LocalAgentTools {
     tools.put(
         toolDef(
             "navigate_amap",
-            "拉起手机高德地图并传入目的地直接开始驾车路线规划/导航。用于“导航回家”“去爸爸家”“导航去虹桥机场”等明确导航意图。",
+            "仅当用户明确说出“用高德地图/打开手机高德APP导航”时调用，用于拉起手机端高德地图APP；普通导航默认走特斯拉车机 MCP (tesla_navigate_stops)。",
             new JSONObject()
                 .put("type", "object")
                 .put(
@@ -256,13 +332,29 @@ final class LocalAgentTools {
                             "destination",
                             new JSONObject()
                                 .put("type", "string")
-                                .put("description", "真实具体的目的地名称或详细地址（不要传“家/爸爸家”等代词，应先查记忆替换为具体地址）")))
+                                .put("description", "真实具体的目的地名称或详细地址（不要传“家/爸爸家”等代词，应先查记忆替换为具体地址）"))
+                        .put(
+                            "lat",
+                            new JSONObject()
+                                .put("type", "number")
+                                .put("description", "目的地高德 GCJ-02 纬度（如 31.230416）；传入 lat/lon 可直接进入驾车导航"))
+                        .put(
+                            "lon",
+                            new JSONObject()
+                                .put("type", "number")
+                                .put("description", "目的地高德 GCJ-02 经度（如 121.473701）；传入 lat/lon 可直接进入驾车导航")))
                 .put("required", new JSONArray().put("destination"))));
 
     tools.put(
         toolDef(
             "get_device_status",
-            "获取当前车载终端设备状态，包括桌面四个应用位配置、手机电量、网络和代理状态。",
+            "获取当前车载终端设备状态，包括桌面四个应用位配置、手机电量、网络代理状态及当前 GPS 经纬度坐标（用于查附近地点、当地天气或驾车路线起点）。",
+            new JSONObject().put("type", "object").put("properties", new JSONObject())));
+
+    tools.put(
+        toolDef(
+            "dismiss_assistant",
+            "当用户表示退出、停止、退下、闭嘴、不用了、算了、没事了或告别时调用，立即安静退出语音助手。",
             new JSONObject().put("type", "object").put("properties", new JSONObject())));
 
     return tools;
@@ -275,7 +367,8 @@ final class LocalAgentTools {
         || "adjust_volume".equals(name)
         || "lock_screen".equals(name)
         || "navigate_amap".equals(name)
-        || "get_device_status".equals(name);
+        || "get_device_status".equals(name)
+        || "dismiss_assistant".equals(name);
   }
 
   static String executeTool(Context c, String name, JSONObject args) {
@@ -320,10 +413,16 @@ final class LocalAgentTools {
       if ("navigate_amap".equals(name)) {
         String dest = args == null ? "" : args.optString("destination", "").trim();
         if (dest.isEmpty()) return "错误：未指定导航目的地 destination";
-        return navigateAmap(c, dest);
+        double lat = args != null && args.has("lat") ? args.optDouble("lat", Double.NaN) : Double.NaN;
+        double lon = args != null && args.has("lon") ? args.optDouble("lon", Double.NaN) : Double.NaN;
+        return navigateAmap(c, dest, lat, lon);
       }
       if ("get_device_status".equals(name)) {
         return buildDeviceStatusJson(c).toString();
+      }
+      if ("dismiss_assistant".equals(name)) {
+        dismissedFlag = true;
+        return "已退出";
       }
     } catch (Exception e) {
       return "执行本机工具失败：" + e.getMessage();
@@ -381,6 +480,7 @@ final class LocalAgentTools {
   }
 
   private static void launchSlot(Context c, int slot) {
+    appSwitchedFlag = true;
     Intent in = new Intent(c, MainActivity.class);
     in.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
     in.putExtra(EXTRA_VOICE_SLOT, slot);
@@ -388,6 +488,7 @@ final class LocalAgentTools {
   }
 
   private static void launchPackage(Context c, String pkg, boolean autoSpeak) {
+    appSwitchedFlag = true;
     Intent in = new Intent(c, MainActivity.class);
     in.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
     in.putExtra(EXTRA_VOICE_PKG, pkg);
@@ -396,6 +497,7 @@ final class LocalAgentTools {
   }
 
   private static void cleanBackground(Context c) {
+    appSwitchedFlag = true;
     Intent in = new Intent(c, MainActivity.class);
     in.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
     in.putExtra("button_action", 3);
@@ -403,6 +505,7 @@ final class LocalAgentTools {
   }
 
   private static void goHome(Context c) {
+    appSwitchedFlag = true;
     Intent in = new Intent(c, MainActivity.class);
     in.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
     c.startActivity(in);
@@ -449,24 +552,45 @@ final class LocalAgentTools {
         p.destroy();
         return false;
       }
-      return p.exitValue() == 0;
+      boolean ok = p.exitValue() == 0;
+      if (ok) appSwitchedFlag = true;
+      return ok;
     } catch (Throwable t) {
       return false;
     }
   }
 
-  private static String navigateAmap(Context c, String destination) {
+  private static String navigateAmap(Context c, String destination, double lat, double lon) {
+    appSwitchedFlag = true;
+    boolean hasCoords =
+        !Double.isNaN(lat)
+            && !Double.isNaN(lon)
+            && Math.abs(lat) > 0.001
+            && Math.abs(lon) > 0.001
+            && lat >= -90.0
+            && lat <= 90.0
+            && lon >= -180.0
+            && lon <= 180.0;
     try {
-      Uri uri =
-          Uri.parse(
-              "androidamap://route?sourceApplication=btquicklaunch&dname="
+      String uriStr =
+          hasCoords
+              ? ("androidamap://navi?sourceApplication=btquicklaunch&poiname="
+                  + Uri.encode(destination)
+                  + "&lat="
+                  + lat
+                  + "&lon="
+                  + lon
+                  + "&dev=0&style=2")
+              : ("androidamap://route?sourceApplication=btquicklaunch&dname="
                   + Uri.encode(destination)
                   + "&dev=0&t=0");
-      Intent in = new Intent(Intent.ACTION_VIEW, uri);
+      Intent in = new Intent(Intent.ACTION_VIEW, Uri.parse(uriStr));
       in.setPackage("com.autonavi.minimap");
       in.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
       c.startActivity(in);
-      return "已打开高德地图导航至：" + destination;
+      return hasCoords
+          ? ("已开启高德地图直接导航至：" + destination)
+          : ("已打开高德地图规划路线至：" + destination);
     } catch (Throwable t) {
       launchPackage(c, "com.autonavi.minimap", false);
       return "已打开高德地图，请确认目的地：" + destination;
@@ -514,6 +638,44 @@ final class LocalAgentTools {
     ProxyGuard.Status net = ProxyGuard.check(c);
     root.put("network_connected", net.baseNetwork);
     root.put("proxy_ready", net.proxyRunning());
+    JSONObject loc = readLastLocationJson(c);
+    if (loc != null) root.put("location", loc);
     return root;
+  }
+
+  private static JSONObject readLastLocationJson(Context c) {
+    try {
+      if (c.checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)
+          != PackageManager.PERMISSION_GRANTED) {
+        return null;
+      }
+      LocationManager lm = (LocationManager) c.getSystemService(Context.LOCATION_SERVICE);
+      if (lm == null) return null;
+      Location best = null;
+      for (String provider :
+          new String[] {
+            LocationManager.GPS_PROVIDER,
+            LocationManager.NETWORK_PROVIDER,
+            LocationManager.PASSIVE_PROVIDER
+          }) {
+        try {
+          Location cand = lm.getLastKnownLocation(provider);
+          if (cand != null && (best == null || cand.getTime() > best.getTime())) {
+            best = cand;
+          }
+        } catch (Throwable ignored) {
+        }
+      }
+      if (best == null) return null;
+      JSONObject obj = new JSONObject();
+      obj.put("lat", Math.round(best.getLatitude() * 1_000_000.0) / 1_000_000.0);
+      obj.put("lon", Math.round(best.getLongitude() * 1_000_000.0) / 1_000_000.0);
+      obj.put("amap_location", obj.getDouble("lon") + "," + obj.getDouble("lat"));
+      long ageSec = Math.max(0L, (System.currentTimeMillis() - best.getTime()) / 1000L);
+      obj.put("age_sec", ageSec);
+      return obj;
+    } catch (Throwable ignored) {
+      return null;
+    }
   }
 }

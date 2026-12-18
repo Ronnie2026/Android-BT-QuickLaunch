@@ -691,24 +691,28 @@ public class ButtonService extends AccessibilityService {
   Map<Integer, Set<Integer>> held = new HashMap<>();
   Map<Integer, long[]> taps = new HashMap<>();
   Set<Integer> chords = new HashSet<>();
-  final Set<Integer> middleLongPressed = new HashSet<>();
-  final Map<Integer, Runnable> middleLongPressTasks = new HashMap<>();
+  final Map<Integer, Integer> longPressedKey = new HashMap<>();
+  final Set<Integer> interruptConsumed = new HashSet<>();
+  final Map<Integer, Long> longPressStartedAt = new HashMap<>();
+  final Map<Integer, Runnable> longPressTasks = new HashMap<>();
 
   public void onAccessibilityEvent(AccessibilityEvent e) {
     if (voiceUntil > android.os.SystemClock.elapsedRealtime()) voice();
   }
 
   public void onInterrupt() {
-    for (Runnable r : middleLongPressTasks.values()) handler.removeCallbacks(r);
-    middleLongPressTasks.clear();
-    middleLongPressed.clear();
+    for (Runnable r : longPressTasks.values()) handler.removeCallbacks(r);
+    longPressTasks.clear();
+    longPressedKey.clear();
+    interruptConsumed.clear();
+    longPressStartedAt.clear();
     held.clear();
     taps.clear();
     chords.clear();
   }
 
-  private void cancelMiddleLongPress(int deviceId) {
-    Runnable pending = middleLongPressTasks.remove(deviceId);
+  private void cancelLongPress(int deviceId) {
+    Runnable pending = longPressTasks.remove(deviceId);
     if (pending != null) handler.removeCallbacks(pending);
   }
 
@@ -718,9 +722,26 @@ public class ButtonService extends AccessibilityService {
     int k = e.getKeyCode() - KeyEvent.KEYCODE_1;
     if (d == null
         || !d.isExternal()
-        || !"COIDEA KM".equalsIgnoreCase(d.getName())
+        || !DeviceConfig.KEYBOARD_NAME.equalsIgnoreCase(d.getName())
         || k < 0
-        || k > 2) return false;
+        || k > 2) {
+      int kc = e.getKeyCode();
+      boolean ignoreKey =
+          kc == KeyEvent.KEYCODE_VOLUME_UP
+              || kc == KeyEvent.KEYCODE_VOLUME_DOWN
+              || kc == KeyEvent.KEYCODE_VOLUME_MUTE
+              || kc == KeyEvent.KEYCODE_POWER
+              || kc == KeyEvent.KEYCODE_SLEEP
+              || kc == KeyEvent.KEYCODE_WAKEUP;
+      if (!ignoreKey
+          && e.getAction() == KeyEvent.ACTION_DOWN
+          && e.getRepeatCount() == 0
+          && VoiceAssistantService.isSpeakingOrProcessing()) {
+        VoiceAssistantService.interruptPlayback(ButtonService.this);
+        AppLog.write("HID_ANY_KEY_VOICE_STOP keyCode=" + kc, null);
+      }
+      return false;
+    }
     int id = e.getDeviceId();
     Set<Integer> keys = held.computeIfAbsent(id, x -> new HashSet<>());
     long[] last = taps.computeIfAbsent(id, x -> new long[3]);
@@ -728,40 +749,75 @@ public class ButtonService extends AccessibilityService {
       if (e.getRepeatCount() > 0) return true;
       keys.add(k);
       if (keys.size() == 3 && !chords.contains(id)) {
-        cancelMiddleLongPress(id);
-        middleLongPressed.remove(id);
+        cancelLongPress(id);
+        longPressedKey.remove(id);
+        longPressStartedAt.remove(id);
         chords.add(id);
         Arrays.fill(last, 0);
         fire(3);
-      } else if (k == 1 && keys.size() == 1 && !chords.contains(id)) {
-        cancelMiddleLongPress(id);
-        middleLongPressed.remove(id);
+      } else if (keys.size() == 1 && !chords.contains(id)) {
+        cancelLongPress(id);
+        longPressedKey.remove(id);
+        longPressStartedAt.remove(id);
+        if (VoiceAssistantService.isCapturing()) {
+          VoiceAssistantService.finishListening(ButtonService.this);
+          interruptConsumed.add(id);
+          last[k] = 0;
+          AppLog.write("HID_VOICE_FINISH key=" + (k + 1), null);
+          return true;
+        }
+        if (VoiceAssistantService.isSpeakingOrProcessing()) {
+          VoiceAssistantService.interruptPlayback(ButtonService.this);
+          AppLog.write("HID_VOICE_STOP key=" + (k + 1), null);
+          if (k == 1) {
+            interruptConsumed.add(id);
+            last[1] = 0;
+            return true;
+          }
+        }
+        final int targetKey = k;
         Runnable task =
             () -> {
-              middleLongPressTasks.remove(id);
+              longPressTasks.remove(id);
               Set<Integer> cur = held.get(id);
-              if (cur != null && cur.contains(1) && cur.size() == 1 && !chords.contains(id)) {
-                middleLongPressed.add(id);
-                last[1] = 0;
-                AppLog.write("HID_LONG_PRESS key=2", null);
+              if (cur != null
+                  && cur.contains(targetKey)
+                  && cur.size() == 1
+                  && !chords.contains(id)) {
+                if (!VoiceAssistantConfig.isEnabled(getSharedPreferences("home", 0))) {
+                  return;
+                }
+                longPressedKey.put(id, targetKey);
+                longPressStartedAt.put(id, android.os.SystemClock.elapsedRealtime());
+                last[targetKey] = 0;
+                AppLog.write("HID_LONG_PRESS key=" + (targetKey + 1), null);
                 VoiceAssistantService.triggerListening(ButtonService.this);
               }
             };
-        middleLongPressTasks.put(id, task);
-        handler.postDelayed(task, 450L);
+        longPressTasks.put(id, task);
+        handler.postDelayed(task, 800L);
       } else {
-        cancelMiddleLongPress(id);
+        cancelLongPress(id);
       }
       return true;
     }
     if (e.getAction() == KeyEvent.ACTION_UP) {
       keys.remove(k);
-      if (k == 1) {
-        cancelMiddleLongPress(id);
-        if (middleLongPressed.remove(id)) {
-          last[1] = 0;
-          return true;
+      cancelLongPress(id);
+      if (interruptConsumed.remove(id)) {
+        last[k] = 0;
+        return true;
+      }
+      Integer activeLongKey = longPressedKey.get(id);
+      if (activeLongKey != null && activeLongKey == k) {
+        longPressedKey.remove(id);
+        Long startedAt = longPressStartedAt.remove(id);
+        if (startedAt != null
+            && android.os.SystemClock.elapsedRealtime() - startedAt >= 550L) {
+          VoiceAssistantService.finishListening(ButtonService.this);
         }
+        last[k] = 0;
+        return true;
       }
       if (chords.contains(id)) {
         if (keys.isEmpty()) chords.remove(id);

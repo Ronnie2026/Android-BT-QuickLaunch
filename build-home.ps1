@@ -11,49 +11,48 @@ if ($version -notmatch '^\d+\.\d+(\.\d+)?$') { throw 'Invalid application versio
 $apk = "dist\BT-QuickLaunch-v$version.apk"
 if ($env:CI -and !(Test-Path .keys\btquicklaunch.jks)) { throw 'CI requires the existing signing key; refusing to generate a replacement.' }
 
-$sherpaDir = '.tools\sherpa-onnx'
-$sherpaJar = "$sherpaDir\unpacked\classes.jar"
-$sherpaSo = "$sherpaDir\unpacked\jni\arm64-v8a\libsherpa-onnx-jni.so"
-$kotlinJar = "$sherpaDir\kotlin-stdlib.jar"
-if (!(Test-Path $sherpaJar) -or !(Test-Path $sherpaSo)) {
-  New-Item -ItemType Directory -Force $sherpaDir | Out-Null
-  $aar = "$sherpaDir\sherpa-onnx.aar"
-  Write-Output 'Downloading sherpa-onnx Android AAR...'
-  Invoke-WebRequest -Uri 'https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-static-link-onnxruntime-2.0.4.aar' -OutFile $aar
-  Expand-Archive -Path $aar -DestinationPath "$sherpaDir\unpacked" -Force
+$kotlincCmd = Get-Command kotlinc -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source
+$kotlincDir = '.tools\kotlinc'
+$localKotlinc = "$kotlincDir\kotlinc\bin\kotlinc.bat"
+if (!$kotlincCmd) {
+  if (!(Test-Path $localKotlinc)) {
+    New-Item -ItemType Directory -Force $kotlincDir | Out-Null
+    $kcZip = "$kotlincDir\kotlin-compiler-1.9.24.zip"
+    Write-Output 'Downloading Kotlin compiler 1.9.24...'
+    Invoke-WebRequest -Uri 'https://github.com/JetBrains/kotlin/releases/download/v1.9.24/kotlin-compiler-1.9.24.zip' -OutFile $kcZip
+    Expand-Archive -Path $kcZip -DestinationPath $kotlincDir -Force
+  }
+  $kotlincCmd = (Resolve-Path $localKotlinc).Path
 }
-if (!(Test-Path $kotlinJar)) {
-  New-Item -ItemType Directory -Force $sherpaDir | Out-Null
-  Write-Output 'Downloading kotlin-stdlib.jar...'
-  Invoke-WebRequest -Uri 'https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/1.9.24/kotlin-stdlib-1.9.24.jar' -OutFile $kotlinJar
-}
+$kotlinHome = Split-Path (Split-Path $kotlincCmd -Parent) -Parent
+$kotlinJar = @(
+  (Join-Path $kotlinHome 'lib\kotlin-stdlib.jar'),
+  (Join-Path $kotlinHome 'libexec\lib\kotlin-stdlib.jar')
+) | Where-Object { Test-Path $_ } | Select-Object -First 1
+if (!$kotlinJar) { throw "kotlin-stdlib.jar not found under $kotlinHome" }
 
-New-Item -ItemType Directory -Force launcher-app\build\classes,launcher-app\build\dex,launcher-app\build\native\lib\arm64-v8a,launcher-app\build\assets\voice-models\kws,launcher-app\build\assets\voice-models\asr,launcher-app\build\assets\voice-models\tts,dist,.keys | Out-Null
+if (Test-Path launcher-app\build\assets) { Remove-Item launcher-app\build\assets -Recurse -Force }
+if (Test-Path launcher-app\build\native) { Remove-Item launcher-app\build\native -Recurse -Force }
+New-Item -ItemType Directory -Force launcher-app\build\classes,launcher-app\build\dex,launcher-app\build\assets,dist,.keys | Out-Null
 Copy-Item launcher-app\assets\* launcher-app\build\assets\ -Recurse -Force
-if (Test-Path .tools\kws-model\tokens.txt) {
-  Copy-Item .tools\kws-model\*int8*.onnx,.tools\kws-model\decoder*.onnx,.tools\kws-model\tokens.txt launcher-app\build\assets\voice-models\kws\ -Force
-}
-if (Test-Path .tools\asr-model\tokens.txt) {
-  Copy-Item .tools\asr-model\* launcher-app\build\assets\voice-models\asr\ -Force
-}
-if (Test-Path .tools\tts-model\tokens.txt) {
-  Copy-Item .tools\tts-model\* launcher-app\build\assets\voice-models\tts\ -Force
-}
 Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'launcher-app\build\classes') -Filter '*.class' -Recurse | ForEach-Object { Remove-Item -LiteralPath $_.FullName }
-$sources=(Get-ChildItem launcher-app\src -Filter '*.java' -Recurse).FullName
-$cp = "$android;$sherpaJar;$kotlinJar"
-& "$java\javac.exe" -encoding UTF-8 -source 8 -target 8 -cp $cp -d launcher-app\build\classes $sources
+$ktSources = @(Get-ChildItem launcher-app\src -Filter '*.kt' -Recurse).FullName
+$javaSources = @(Get-ChildItem launcher-app\src -Filter '*.java' -Recurse).FullName
+if ($ktSources.Count -gt 0) {
+  $env:JAVA_HOME = Split-Path $java -Parent
+  & $kotlincCmd -jvm-target 1.8 -cp $android -d launcher-app\build\classes $ktSources $javaSources
+  if ($LASTEXITCODE) { throw 'Kotlin compilation failed' }
+}
+$cp = "$android;launcher-app\build\classes"
+& "$java\javac.exe" -encoding UTF-8 -source 8 -target 8 -cp $cp -d launcher-app\build\classes $javaSources
 if($LASTEXITCODE){throw 'Java compilation failed'}
 $classes=(Get-ChildItem launcher-app\build\classes -Filter '*.class' -Recurse).FullName
-& "$java\java.exe" -cp $toolchain.DexJar com.android.tools.r8.D8 --min-api 26 --lib $android --output launcher-app\build\dex $classes $sherpaJar $kotlinJar
+& "$java\java.exe" -cp $toolchain.DexJar com.android.tools.r8.D8 --min-api 26 --lib $android --output launcher-app\build\dex $classes $kotlinJar
 if($LASTEXITCODE){throw 'DEX compilation failed'}
 & "$tools\aapt.exe" package -f -M launcher-app\AndroidManifest.xml -S launcher-app\res -A launcher-app\build\assets -I $android -F launcher-app\build\unsigned.apk
 if($LASTEXITCODE){throw 'Resource packaging failed'}
-Copy-Item $sherpaSo launcher-app\build\native\lib\arm64-v8a\libsherpa-onnx-jni.so -Force
 & "$java\jar.exe" uf launcher-app\build\unsigned.apk -C launcher-app\build\dex classes.dex
 if($LASTEXITCODE){throw 'DEX packaging failed'}
-& "$java\jar.exe" uf launcher-app\build\unsigned.apk -C launcher-app\build\native lib
-if($LASTEXITCODE){throw 'Native library packaging failed'}
 & "$tools\zipalign.exe" -f 4 launcher-app\build\unsigned.apk launcher-app\build\aligned.apk
 if($LASTEXITCODE){throw 'APK alignment failed'}
 if(!(Test-Path .keys\btquicklaunch.jks)){

@@ -23,11 +23,11 @@ English search terms: second-hand Android phone, spare smartphone, phone reuse, 
 ## 功能
 
 - 支持横竖屏自适应的极简桌面，四个可配置应用位（横屏 4 列、竖屏 2×2 网格），长按可交换位置
-- 内置语音助手：支持 `sherpa-onnx` 离线唤醒词、语音快速启动本机应用、基于火山方舟豆包大模型的云端推理，以及可配置的多路远程 MCP 工具服务器（Streamable HTTP 与 HTTP+SSE）
+- 内置 Kotlin 云端语音助手（按需 16 kHz 采音、待机零唤醒锁；长按蓝牙 1/2/3 任意键 800 ms 或桌面底部麦克风条唤醒）：支持火山引擎 Seed-ASR 2.0 WebSocket 识别与 Seed-TTS 2.0 真人合成（兼容 OpenAI 语音接口与系统 TTS 兜底）、本机直达控制、火山方舟豆包工具调用、手机端地点/记忆缓存，以及多路远程 MCP 工具服务器（Streamable HTTP 与 HTTP+SSE）
 - 支持 Bark（iOS 推送）与自定义 Webhook 双通道短信自动转发：通用设置内独立配置与开启／关闭／测试，支持双通道同时启用、基于主键游标去重与本地持久化重试队列
-- 蓝牙按键：双击 1/2/3 打开前三个位置；三键同按清理后台并回到桌面
-- ChatGPT / Gemini 语音启动：检查本地网络与 VPN／代理状态，识别 Clash Meta 应用或原生 mihomo/clash 内核（软路由透明代理），必要时启动 Clash Meta 并复检（不发起外网连通性探测）
-- 清理成功后显示派大星图片及大字“搞定了”，并播放可单独关闭的系统短提示音；支持长按／双击 X 或键盘三键同按触发。
+- 蓝牙按键：双击 1/2/3 打开前三个位置；启用语音助手时，长按 1/2/3 任意键 800 ms 唤醒语音助手；三键同按清理后台并回到桌面
+- ChatGPT / Gemini / Claude 代理保护与语音启动：检查本地网络与 VPN／代理状态，识别 Clash Meta 应用或原生 mihomo/clash 内核（软路由透明代理），必要时启动 Clash Meta 并复检，并支持可选出口节点地区校验（优先经 `su -M` 读取 Clash Meta 本地配置，不可用时回退经本地代理端口探测）
+- 清理成功后显示派大星图片及 `Apps Cleared` 提示，并播放可单独关闭的系统短提示音；支持长按／双击 X 或键盘三键同按触发。
 - 豆包启动后自动点击右上角电话按钮进入通话入口，按竖屏界面控件定位；通话仍受豆包账号额度限制。
 - 豆包等待横竖屏切换后的电话按钮位置稳定，并确认通话页面后才结束流程；最多尝试三次，结合控件点击和已识别按钮位置的手势点击。
 - Gemini Live 根据识别到的按钮位置执行手势点击，并确认当前版本的 Live 控件后才结束流程，支持有限重试，不使用固定屏幕坐标。
@@ -64,10 +64,16 @@ English search terms: second-hand Android phone, spare smartphone, phone reuse, 
 
 ## 构建
 
-需要 Windows PowerShell、JDK 17、Android SDK platform 30 与 build-tools（或本地 `.tools` 缓存）。
+需要 Windows PowerShell（或 macOS bash）、JDK 17、Kotlin 编译器（Windows 下 `build-home.ps1` 缺失时会自动下载 `kotlinc`；macOS 可用 `brew install kotlin`）、Android SDK platform 30 与 build-tools（或本地 `.tools` 缓存）。
 
 ```powershell
+# Windows
 .\build-home.ps1
+```
+
+```bash
+# macOS
+./build-mac.sh
 ```
 
 产物：`dist/BT-QuickLaunch-v<版本>.apk`。首次构建会在 `.keys/` 生成本地签名密钥，请妥善保管并持续复用，否则无法覆盖升级。
@@ -75,7 +81,7 @@ English search terms: second-hand Android phone, spare smartphone, phone reuse, 
 ## 安装
 
 ```bash
-adb install -r dist/BT-QuickLaunch-v1.7.5.apk
+adb install -r dist/BT-QuickLaunch-v1.8.8.apk
 adb shell cmd package set-home-activity com.benbenyu.btquicklaunch/.MainActivity
 ```
 
@@ -96,9 +102,10 @@ adb shell cmd package set-home-activity com.benbenyu.btquicklaunch/.MainActivity
 
 | 路径 | 内容 |
 |---|---|
-| `launcher-app/` | Android 应用源码、Manifest、资源、设备检查 |
+| `launcher-app/` | Android 应用源码（Java + Kotlin）、Manifest、资源、设备检查 |
+| `mcpserver/` | 配套 Python `mcp` 2.x + `uvicorn` 云端 MCP 服务端（收藏地点库、记忆、高德工具、Bark 提醒、特斯拉导航桥接与 Web 控制台） |
 | `phone-config/` | Magisk 开机脚本、设备测试脚本 |
-| `build-home.ps1` | 构建与签名脚本 |
+| `build-home.ps1` / `build-mac.sh` | Windows 与 macOS 构建及签名脚本 |
 | `release.ps1` | GitHub Releases 自动发布脚本（可选 `-IncludeGitee`） |
 | `docs/` | 架构、项目状态与 README 截图（`docs/images/`） |
 | `CONTRIBUTING.md` | 贡献规则（中英文 README 必须同步） |

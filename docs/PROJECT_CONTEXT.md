@@ -2,7 +2,7 @@
 
 [简体中文](PROJECT_CONTEXT.zh-CN.md)
 
-Implementation baseline: v1.8.6. This document describes the shipped code, not a promise about future third-party app versions.
+Implementation baseline: v1.8.8 (with unreleased Kotlin cloud voice assistant & MCP changes in the working tree). This document describes the current codebase, not a promise about future third-party app versions.
 
 ## Purpose and operating environment
 
@@ -14,13 +14,15 @@ Package: `com.benbenyu.btquicklaunch`. Device-specific keyboard configuration li
 
 ## Input, launching and voice entry
 
-1. `ButtonService` is an Android accessibility service. It filters number keys 1/2/3 from the configured external keyboard; a double press selects the corresponding first three slots. Pressing all three keys requests cleanup.
+1. `ButtonService` is an Android accessibility service. It filters number keys 1/2/3 from the configured external keyboard (`DeviceConfig.KEYBOARD_NAME`): a double press selects the corresponding first three slots; holding any of keys 1/2/3 for 800 ms wakes the built-in `VoiceAssistantService` when enabled (with hybrid push-to-talk release and playback interruption, while physical volume/power keys do not interrupt playback); pressing all three keys requests cleanup.
 2. The service wakes the phone and delivers `button_action` to `MainActivity`. Slot actions follow saved configuration, including target package, optional prerequisite app, delay and automatic voice preference.
-3. For guarded apps, `ProxyGuard` checks local network/VPN/Clash state (starting Clash and rechecking if needed) and, when exit-region verification (`proxy_require_jp`) is enabled, verifies the active node region against configured safe regions before opening (reading Clash Meta's local `service.xml` and `profiles` SQLite database via `su -M` first, and falling back to `chatgpt.com/cdn-cgi/trace`, `cloudflare.com/cdn-cgi/trace`, or `ipinfo.io/country` via the local Clash proxy port when local metadata is unavailable or ambiguous). The process check also recognizes a native root-managed mihomo/clash core (soft-router / transparent-proxy mode: iptables redirection with no VPN network or tun interface), and `ProxyGuard.start()` does not launch the Clash Meta app while such a native core is alive, to avoid port and VPN conflicts. These checks still do not prove account quota.
-4. If automatic voice entry is enabled for a supported target, the activity starts a bounded accessibility search while launching it. GPT launches normally via its package launch intent and uses `ButtonService` to enter DOT call mode and enable speakerphone.
+3. For guarded apps (including ChatGPT, Gemini, and Claude `com.anthropic.claude`), `ProxyGuard` checks local network/VPN/Clash state (starting Clash and rechecking if needed) and, when exit-region verification (`proxy_require_jp`) is enabled, verifies the active node region against configured safe regions before opening (reading Clash Meta's local `service.xml` and `profiles` SQLite database via `su -M` first, and falling back to `chatgpt.com/cdn-cgi/trace`, `cloudflare.com/cdn-cgi/trace`, or `ipinfo.io/country` via the local Clash proxy port when local metadata is unavailable or ambiguous). The process check also recognizes a native root-managed mihomo/clash core (soft-router / transparent-proxy mode: iptables redirection with no VPN network or tun interface), and `ProxyGuard.start()` does not launch the Clash Meta app while such a native core is alive, to avoid port and VPN conflicts. These checks still do not prove account quota.
+4. If automatic voice entry is enabled for a supported target, the activity pauses `VoiceAssistantService` and starts a bounded accessibility search while launching it. GPT launches normally via its package launch intent and uses `ButtonService` to enter DOT call mode and enable speakerphone.
 5. Voice matching is limited to the target app's package. Gemini is launched through `com.google.android.apps.bard`, but its visible UI may belong to `com.google.android.googlequicksearchbox`.
 
-The integrated voice targets are GPT, Doubao and Gemini. Grok (`ai.x.grok`) and Grok Bot (`ai.x.grok.bot`) are separate apps; neither has an automatic voice-entry adapter in this baseline. Installing an app or including it in the proxy list does not add such an adapter.
+The integrated third-party voice-entry targets are GPT, Doubao and Gemini. Grok (`ai.x.grok`) and Grok Bot (`ai.x.grok.bot`) defaults have been removed, and neither has an automatic voice-entry adapter. Installing an app or including it in the proxy list does not add such an adapter.
+
+Separately from third-party app voice entry, the built-in Kotlin `VoiceAssistantService` provides on-demand 16 kHz PCM capture (no idle mic or offline `sherpa-onnx` models), Volcengine Seed-ASR 2.0 WebSocket & Seed-TTS 2.0 HTTP (with OpenAI-compatible and Android TTS fallbacks), deterministic local commands (`LocalAgentTools`), Volcano Engine Ark (Doubao) Function Calling (`ArkAgentClient`), phone-side places/memory caching (`LocalMemoryCache`), and remote MCP tool execution (`McpClient` + companion `mcpserver/server.py` with 18 tools and a mobile web console).
 
 ## What “button recognition” means here
 
@@ -93,6 +95,7 @@ Start with [ARCHITECTURE.md](ARCHITECTURE.md), [STATUS.md](STATUS.md) and [VOICE
 | Bluetooth state and recovery | `HidConnectionManager.java`, `RootHidProvider.java`, `RootHidConnect.java` |
 | Event settings and offline audio | `ReminderEvent.java`, `ReminderAudio.java`, `OfflineVoiceAlerts.java`, `SystemTonePlayer.java` |
 | Memory and idle lifecycle | `MemoryIndicator.java`, `IdlePower.java` |
+| Cloud voice assistant, Ark agent & MCP | `VoiceAssistantService.kt`, `CloudSpeechClient.kt`, `ArkAgentClient.java`, `McpClient.java`, `LocalAgentTools.java`, `LocalMemoryCache.java`, `VoiceOverlayPanel.java`, `mcpserver/server.py` |
 | Backup validation and diagnostics | `ConfigBackup.java`, `AppLog.java`, `HomeApplication.java` |
 
 Useful local log events include `HID_ACTION`, `LAUNCH`, `VOICE_REQUEST`, `VOICE_CLICK_ATTEMPT`, `VOICE_ALREADY_ACTIVE` and `VOICE_TIMEOUT`. For Doubao/Gemini, correlate attempts with recognized call controls and observed UI; do not equate `accepted=true` with successful call entry. Earlier `VOICE_CLICKED` events only establish that a click request was accepted.

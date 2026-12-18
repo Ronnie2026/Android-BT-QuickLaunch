@@ -2,7 +2,7 @@
 
 [English (default)](PROJECT_CONTEXT.md)
 
-实现基线：v1.8.6。本文描述已发布代码，不承诺未来第三方应用版本始终兼容。
+实现基线：v1.8.8（含当前工作区未发布的 Kotlin 云端语音助手与 MCP 改动）。本文描述当前代码库实现，不承诺未来第三方应用版本始终兼容。
 
 ## 项目目标与运行环境
 
@@ -14,13 +14,15 @@ Android-BT-QuickLaunch 将安卓旧手机改造成专用车载语音终端。通
 
 ## 按键、应用启动与语音入口
 
-1. `ButtonService` 是安卓无障碍服务，过滤指定外接键盘的数字键 1/2/3；双击启动对应的前三个应用位，三键同时按下请求清理后台。
+1. `ButtonService` 是安卓无障碍服务，过滤指定外接键盘（`DeviceConfig.KEYBOARD_NAME`）的数字键 1/2/3：双击启动对应的前三个应用位；启用语音助手时，长按 1/2/3 任意键 800 ms 唤醒内置 `VoiceAssistantService`（支持混合松手结束与按键打断，物理音量键与电源键不会打断播报）；三键同时按下请求清理后台。
 2. 服务唤醒手机并向 `MainActivity` 传递 `button_action`。应用位按保存的配置执行：目标包名、可选前置应用、等待时间和自动语音开关。
-3. 对启用网络保护的应用，`ProxyGuard` 先检查本地网络、VPN 和 Clash 状态（必要时启动 Clash 后复检）；开启“启动前校验出口节点”（`proxy_require_jp`）时，优先通过 `su -M` 直接读取 Clash Meta 本地的 `service.xml` 与 `profiles` 数据库中的当前选中节点地区，仅在本地节点信息不可用或名称无法识别地区时才回退到经本地 Clash 代理端口的外网探测（`chatgpt.com/cdn-cgi/trace`、`cloudflare.com/cdn-cgi/trace` 或 `ipinfo.io/country`），不在安全节点范围内或不通时拦截启动。进程检查同时识别原生 mihomo/clash 内核（软路由／透明代理模式：经 iptables 重定向、无 VPN 网络或 tun 接口），且原生内核存活时 `ProxyGuard.start()` 不会再拉起 Clash Meta 应用，以避免端口与 VPN 冲突。这些检查仍不能证明账号额度充足。
-4. 支持自动语音的应用启用相应开关后，桌面启动应用并发起有时限的无障碍搜索。GPT 通过常规应用启动 Intent 打开，并由 `ButtonService` 自动切换 DOT 并进入通话且开启免提。
+3. 对启用网络保护的应用（含 ChatGPT、Gemini 与 Claude `com.anthropic.claude`），`ProxyGuard` 先检查本地网络、VPN 和 Clash 状态（必要时启动 Clash 后复检）；开启“启动前校验出口节点”（`proxy_require_jp`）时，优先通过 `su -M` 直接读取 Clash Meta 本地的 `service.xml` 与 `profiles` 数据库中的当前选中节点地区，仅在本地节点信息不可用或名称无法识别地区时才回退到经本地 Clash 代理端口的外网探测（`chatgpt.com/cdn-cgi/trace`、`cloudflare.com/cdn-cgi/trace` 或 `ipinfo.io/country`），不在安全节点范围内或不通时拦截启动。进程检查同时识别原生 mihomo/clash 内核（软路由／透明代理模式：经 iptables 重定向、无 VPN 网络或 tun 接口），且原生内核存活时 `ProxyGuard.start()` 不会再拉起 Clash Meta 应用，以避免端口与 VPN 冲突。这些检查仍不能证明账号额度充足。
+4. 支持自动语音的应用启用相应开关后，桌面先暂停 `VoiceAssistantService` 麦克风，再启动应用并发起有时限的无障碍搜索。GPT 通过常规应用启动 Intent 打开，并由 `ButtonService` 自动切换 DOT 并进入通话且开启免提。
 5. 语音匹配限定在目标应用包名内。Gemini 启动包名为 `com.google.android.apps.bard`，但显示界面可能属于 `com.google.android.googlequicksearchbox`。
 
-目前已集成 GPT、豆包和 Gemini 的语音入口。Grok（`ai.x.grok`）与 Grok Bot（`ai.x.grok.bot`）是两个独立应用，本基线均未适配自动语音入口。安装应用或把应用加入代理列表，不代表自动获得语音适配。
+目前已集成 GPT、豆包和 Gemini 的第三方语音入口。Grok（`ai.x.grok`）与 Grok Bot（`ai.x.grok.bot`）的默认配置已移除，且两者均未适配自动语音入口。安装应用或把应用加入代理列表，不代表自动获得语音适配。
+
+在第三方应用语音入口之外，内置 Kotlin `VoiceAssistantService` 提供按需 16 kHz PCM 采音（待机无常驻麦克风，已移除离线 `sherpa-onnx` 模型）、火山引擎 Seed-ASR 2.0 WebSocket 与 Seed-TTS 2.0 HTTP（兼容 OpenAI 接口与系统 TTS 兜底）、确定性本机直达指令（`LocalAgentTools`）、火山方舟豆包工具调用（`ArkAgentClient`）、手机端收藏地点/记忆缓存（`LocalMemoryCache`），以及远程 MCP 工具调用（`McpClient` 与配套 18 工具的 `mcpserver/server.py` 及 Web 控制台）。
 
 ## 当前“按钮识别”的准确含义
 
@@ -93,6 +95,7 @@ ID 和描述属于可替代的匹配条件，不要求两者同时匹配。实�
 | 蓝牙状态与恢复 | `HidConnectionManager.java`、`RootHidProvider.java`、`RootHidConnect.java` |
 | 事件设置与离线音频 | `ReminderEvent.java`、`ReminderAudio.java`、`OfflineVoiceAlerts.java`、`SystemTonePlayer.java` |
 | 内存与空闲生命周期 | `MemoryIndicator.java`、`IdlePower.java` |
+| 云端语音助手、方舟 Agent 与 MCP | `VoiceAssistantService.kt`、`CloudSpeechClient.kt`、`ArkAgentClient.java`、`McpClient.java`、`LocalAgentTools.java`、`LocalMemoryCache.java`、`VoiceOverlayPanel.java`、`mcpserver/server.py` |
 | 备份校验与诊断 | `ConfigBackup.java`、`AppLog.java`、`HomeApplication.java` |
 
 本地排查事件包括 `HID_ACTION`、`LAUNCH`、`VOICE_REQUEST`、`VOICE_CLICK_ATTEMPT`、`VOICE_ALREADY_ACTIVE` 和 `VOICE_TIMEOUT`。豆包／Gemini 应结合点击记录、已识别通话控件和实际界面判断；不能把 `accepted=true` 当成通话入口成功。旧版 `VOICE_CLICKED` 也只证明点击请求被接受。

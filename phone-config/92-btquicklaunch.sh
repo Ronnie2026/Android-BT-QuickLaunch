@@ -11,6 +11,9 @@ dumpsys deviceidle whitelist +com.github.metacubex.clash.meta
 pm grant $PKG android.permission.RECEIVE_SMS 2>/dev/null || true
 pm grant $PKG android.permission.READ_SMS 2>/dev/null || true
 pm grant $PKG android.permission.READ_PHONE_STATE 2>/dev/null || true
+pm grant $PKG android.permission.RECORD_AUDIO 2>/dev/null || true
+pm grant $PKG android.permission.ACCESS_FINE_LOCATION 2>/dev/null || true
+cmd appops set $PKG SYSTEM_ALERT_WINDOW allow 2>/dev/null || true
 cmd appops set $PKG RUN_IN_BACKGROUND allow 2>/dev/null || true
 cmd appops set $PKG RUN_ANY_IN_BACKGROUND allow 2>/dev/null || true
 cmd appops set $PKG WAKE_LOCK allow 2>/dev/null || true

@@ -27,10 +27,12 @@ All code lives in `launcher-app/src/com/benbenyu/btquicklaunch`.
 | `AppLog` / `HomeApplication` | Daily logs, 14-day cleanup, crash and previous exit reasons |
 | `OfflineVoiceAlerts` | Bounded offline audio queue, connection-event priority, playback timeout and lifecycle cleanup |
 | `AppUpdater` / `UpdateApkProvider` | In-app GitHub Releases update check, APK download verification, and scoped `content://` installer bridge |
-| `VoiceAssistantService` / `CloudSpeechClient` | Kotlin Android 11 on-demand microphone foreground service (long-press hotkey or bottom mic bar), Volcengine Seed-ASR 2.0 WebSocket & Seed-TTS 2.0 HTTP (with OpenAI-compatible & system TTS fallbacks) |
+| `VoiceAssistantService` / `CloudSpeechClient` | Kotlin Android 11 on-demand microphone foreground service (long-press any of keys 1/2/3 or bottom mic bar), Volcengine Seed-ASR 2.0 WebSocket & Seed-TTS 2.0 HTTP (with OpenAI-compatible & system TTS fallbacks) |
 | `ArkAgentClient` / `McpClient` / `LocalAgentTools` | Volcano Engine Ark (Doubao) Chat Completions agent loop, Streamable HTTP & HTTP+SSE MCP client, and fast local app-launch/device tools |
 | `VoiceAssistantConfig` / `VoiceOverlayPanel` / `VoiceAssistantSettingsUi` / `SiriTonePlayer` | Voice assistant & MCP server configuration, floating/desktop status card with Siri edge-glow marquee, iOS-style chimes, and settings UI |
-| `DeviceConfig` | Device-specific constants (keyboard address) |
+| `LocalMemoryCache` | Phone-side cache of the cloud favorite-places library and memories (SharedPreferences + timestamp + SHA-256 hash), refreshed every 30 min or after `save_*`/`delete_*` tool calls via the hash-based `/api/memories/sync` endpoint; injected into the Ark system prompt and clears the MCP tool-list cache when changed |
+| `mcpserver/` | Cloud unified MCP server (Python `mcp` 2.x + `uvicorn` + SQLite) with places library (GCJ-02 + WGS-84), memories, Amap tools, Bark reminders, a Tesla multi-waypoint navigation bridge to the local `tesla-cn-mcp`, per-tool enable switches, call logs and a mobile-friendly web console |
+| `DeviceConfig` | Device-specific constants (keyboard MAC address and name) |
 
 `phone-config/92-btquicklaunch.sh` is a Magisk `service.d` script that restores the default home, battery whitelist and accessibility service at boot.
 

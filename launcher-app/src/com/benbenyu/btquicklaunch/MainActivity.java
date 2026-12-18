@@ -241,7 +241,7 @@ public class MainActivity extends Activity {
     } else {
       for (int id : android.view.InputDevice.getDeviceIds()) {
         android.view.InputDevice d = android.view.InputDevice.getDevice(id);
-        if (d != null && d.isExternal() && d.getName().equalsIgnoreCase("COIDEA KM")) {
+        if (d != null && d.isExternal() && d.getName().equalsIgnoreCase(DeviceConfig.KEYBOARD_NAME)) {
           connected = true;
           break;
         }
@@ -333,8 +333,7 @@ public class MainActivity extends Activity {
   int queuedSlot = -1;
   boolean busy = false;
   long lastCleanTap = 0;
-  String[] names = {"GPT", "DIIPlay", "高德地图", "豆包"},
-      pkgs = {"com.openai.chatgpt", "com.shihab.diplay", "com.autonavi.minimap", "com.larus.nova"};
+  String[] names = LocalAgentTools.DEFAULT_NAMES, pkgs = LocalAgentTools.DEFAULT_PKGS;
 
   String get(int i, String k, String d) {
     return p.getString(i + k, d);
@@ -913,14 +912,14 @@ public class MainActivity extends Activity {
     voiceBar.setGravity(Gravity.CENTER);
     voiceBar.setBackground(IosUi.roundRect(0xffff8a2b, 24, this));
     voiceBar.setPadding(dp(20), 0, dp(22), 0);
-    voiceBar.setContentDescription("长按唤醒语音助手");
+    voiceBar.setContentDescription("点击唤醒语音助手");
     StatusGlyph micGlyph = new StatusGlyph(this, 6);
     micGlyph.paper = false;
     LinearLayout.LayoutParams micLp = new LinearLayout.LayoutParams(dp(24), dp(24));
     micLp.rightMargin = dp(8);
     voiceBar.addView(micGlyph, micLp);
     TextView micLabel = new TextView(this);
-    micLabel.setText("长按说话");
+    micLabel.setText("点击说话");
     micLabel.setTextSize(15);
     micLabel.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
     micLabel.setTextColor(Color.WHITE);
@@ -932,14 +931,17 @@ public class MainActivity extends Activity {
 
     View idleShade=new View(this);idleShade.setBackgroundColor(Color.BLACK);idleShade.setAlpha(0f);idleShade.setClickable(false);root.addView(idleShade,new FrameLayout.LayoutParams(-1,-1));if(idlePower==null)idlePower=new IdlePower(this);idlePower.attach(idleShade);
     attachDesktopVoiceCard(root);
-    voiceBar.setOnLongClickListener(
-        v -> {
-          v.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
-          VoiceAssistantService.triggerListening(this);
-          return true;
-        });
     voiceBar.setOnClickListener(
-        v -> android.widget.Toast.makeText(this, "长按唤醒语音助手", android.widget.Toast.LENGTH_SHORT).show());
+        v -> {
+          v.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP);
+          if (VoiceAssistantService.interruptOrFinish(this)) {
+            return;
+          }
+          if (VoiceAssistantService.wasDismissedRecently(350L)) {
+            return;
+          }
+          VoiceAssistantService.triggerListening(this);
+        });
     gear.setOnClickListener(v -> showGearMenu());
     if (desktopVisible) { statusHandler.removeCallbacks(statusTick); statusHandler.post(statusTick); }
     if (p.getBoolean("paper_theme", false)) {
@@ -1052,9 +1054,9 @@ public class MainActivity extends Activity {
     card.setBackground(IosUi.roundRect(IosUi.cardColor(paper), 14, this));
     card.setMinimumWidth(dp(240));
 
-    String[] labels = {"语音助手", "系统经典桌面", "应用设置"};
-    int[] icons = {6, 3, 2};
-    Runnable[] actions = {() -> VoiceAssistantService.triggerListening(this), this::openClassicHome, this::settingsPanel};
+    String[] labels = {"系统经典桌面", "应用设置"};
+    int[] icons = {3, 2};
+    Runnable[] actions = {this::openClassicHome, this::settingsPanel};
     for (int i = 0; i < labels.length; i++) {
       if (i > 0) {
         View div = new View(this);
@@ -2128,7 +2130,10 @@ public class MainActivity extends Activity {
   }
 
   void open(String pkg, boolean voice) {
-    if (voice && supportsVoice(pkg)) ButtonService.requestVoice(pkg);
+    if (voice && supportsVoice(pkg)) {
+      VoiceAssistantService.pauseMic(this);
+      ButtonService.requestVoice(pkg);
+    }
     try {
       Intent in = getPackageManager().getLaunchIntentForPackage(pkg);
       if (in == null) throw new Exception();
@@ -2139,6 +2144,7 @@ public class MainActivity extends Activity {
   }
 
   void launch(int i) {
+    VoiceAssistantService.pauseMic(this);
     if (cleaning) {
       queuedSlot = i;
       return;
@@ -2755,6 +2761,7 @@ public class MainActivity extends Activity {
   }
 
   void clean() {
+    VoiceAssistantService.pauseMic(this);
     if (cleaning) return;
     cleaning = true;
     queuedSlot = -1;
@@ -3022,6 +3029,8 @@ public class MainActivity extends Activity {
     boolean paper = lightPaper();
     desktopGlowView = new VoiceOverlayPanel.SiriEdgeGlowView(this);
     desktopGlowView.setVisibility(View.GONE);
+    desktopGlowView.setClickable(true);
+    desktopGlowView.setOnClickListener(v -> VoiceAssistantService.interruptOrFinish(this));
     root.addView(desktopGlowView, new FrameLayout.LayoutParams(-1, -1));
 
     desktopVoiceCard = new LinearLayout(this);
@@ -3029,6 +3038,7 @@ public class MainActivity extends Activity {
     desktopVoiceCard.setPadding(dp(14), dp(12), dp(14), dp(12));
     desktopVoiceCard.setBackground(IosUi.roundRect(paper ? 0xF2FFFFFF : 0xEB1C1C1E, 16, this));
     desktopVoiceCard.setVisibility(View.GONE);
+    desktopVoiceCard.setOnClickListener(v -> VoiceAssistantService.interruptOrFinish(this));
 
     desktopVoiceStatus = new TextView(this);
     desktopVoiceStatus.setTextSize(13);
