@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md)
 
-Lightweight, zero-dependency Python 3 Streamable HTTP MCP server for BT-QuickLaunch.
+Lightweight Streamable HTTP MCP server for BT-QuickLaunch powered by the official Python `mcp` SDK (`MCPServer` / FastMCP v2) + `uvicorn`.
 
 ## Provided Tools
 - `save_memory(key, content, category)`: Store or update persistent user memories (e.g., home/work address, preferences, notes) in SQLite.

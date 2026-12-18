@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-面向 BT-QuickLaunch 的轻量级、零三方依赖 Python 3 Streamable HTTP MCP 服务端，用于云端持久化记忆读写与外部工具扩展。
+面向 BT-QuickLaunch 的 Streamable HTTP MCP 服务端，基于官方 Python `mcp` SDK（`MCPServer` / FastMCP v2）+ `uvicorn` 构建，用于云端持久化记忆、Bark 定时提醒与高德地图工具。
 
 ## 内置工具
 - `save_memory(key, content, category)`：写入或更新一条长期记忆（如家庭住址、公司地址、个人偏好、备忘），持久化到 SQLite。
