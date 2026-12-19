@@ -23,6 +23,7 @@ import time
 import urllib.parse
 import urllib.request
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 
 import uvicorn
 from mcp.server.mcpserver import MCPServer
@@ -785,39 +786,88 @@ def amap_resolve_location(text: str, city: str = "") -> str:
     raise ValueError(f"无法解析地点坐标: {text}")
 
 
+_ADCODE_CACHE: dict[str, str] = {}
+_WEATHER_CACHE: dict[str, tuple[float, str]] = {}
+_WEATHER_CACHE_TTL_SEC = 300.0
+_AMAP_CACHE_LOCK = threading.Lock()
+
+
 @mcp.tool()
 def amap_weather(city: str) -> str:
     """通过高德地图查询指定城市的实时天气及未来3天预报（含今天、明天）。"""
     key = require_amap_key()
     c = city.strip() or "上海"
-    adcode = c
-    if not c.isdigit():
+    now = time.time()
+    with _AMAP_CACHE_LOCK:
+        cached_weather = _WEATHER_CACHE.get(c)
+        if cached_weather and now - cached_weather[0] < _WEATHER_CACHE_TTL_SEC:
+            return cached_weather[1]
+        adcode = c if c.isdigit() else _ADCODE_CACHE.get(c, "")
+
+    if not adcode:
         dq = urllib.parse.urlencode({"keywords": c, "subdistrict": 0, "key": key})
         ddata = http_get_json(f"https://restapi.amap.com/v3/config/district?{dq}")
         districts = ddata.get("districts") or []
-        if districts and districts[0].get("adcode"):
-            adcode = districts[0]["adcode"]
+        adcode = districts[0]["adcode"] if (districts and districts[0].get("adcode")) else c
+        if adcode and adcode != c:
+            with _AMAP_CACHE_LOCK:
+                _ADCODE_CACHE[c] = adcode
+
     q_live = urllib.parse.urlencode({"city": adcode, "extensions": "base", "key": key})
     q_fc = urllib.parse.urlencode({"city": adcode, "extensions": "all", "key": key})
-    live_data = http_get_json(f"https://restapi.amap.com/v3/weather/weatherInfo?{q_live}")
-    fc_data = http_get_json(f"https://restapi.amap.com/v3/weather/weatherInfo?{q_fc}")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f_live = pool.submit(http_get_json, f"https://restapi.amap.com/v3/weather/weatherInfo?{q_live}")
+        f_fc = pool.submit(http_get_json, f"https://restapi.amap.com/v3/weather/weatherInfo?{q_fc}")
+        live_data = f_live.result()
+        fc_data = f_fc.result()
+
     lives = live_data.get("lives") or []
     casts = ((fc_data.get("forecasts") or [{}])[0]).get("casts") or []
-    return json.dumps(
+    result = json.dumps(
         {"city": (lives[0].get("city") if lives else c), "live": lives[0] if lives else None, "forecasts": casts[:3]},
         ensure_ascii=False,
     )
+    with _AMAP_CACHE_LOCK:
+        _WEATHER_CACHE[c] = (time.time(), result)
+    return result
 
 
 @mcp.tool()
-def amap_poi_search(keywords: str, city: str = "") -> str:
-    """通过高德地图搜索地点、商户、停车场、加油站、餐厅等 POI 信息。"""
+def amap_poi_search(
+    keywords: str,
+    city: str = "",
+    location: str = "",
+    radius: int = 5000,
+    coord_type: str = "gcj02",
+) -> str:
+    """通过高德地图搜索地点、商户、停车场、加油站、餐厅等 POI 信息。传 location='经度,纬度' 时自动按距离搜索附近 POI（手机 GPS 坐标需传 coord_type='wgs84'）。"""
     key = require_amap_key()
     kw = keywords.strip()
     if not kw:
         raise ValueError("keywords 不能为空")
-    q = urllib.parse.urlencode({"keywords": kw, "city": city.strip(), "offset": 5, "key": key})
-    data = http_get_json(f"https://restapi.amap.com/v3/place/text?{q}")
+
+    loc_raw = (location or "").strip()
+    if loc_raw and "," in loc_raw:
+        parts = [x.strip() for x in loc_raw.split(",", 1)]
+        lon, lat = float(parts[0]), float(parts[1])
+        if (coord_type or "gcj02").strip().lower() == "wgs84":
+            lon, lat = wgs84_to_gcj02(lon, lat)
+        safe_radius = max(500, min(50000, int(radius or 5000)))
+        q = urllib.parse.urlencode(
+            {
+                "keywords": kw,
+                "location": f"{lon:.6f},{lat:.6f}",
+                "radius": safe_radius,
+                "sortrule": "distance",
+                "offset": 5,
+                "key": key,
+            }
+        )
+        data = http_get_json(f"https://restapi.amap.com/v3/place/around?{q}")
+    else:
+        q = urllib.parse.urlencode({"keywords": kw, "city": city.strip(), "offset": 5, "key": key})
+        data = http_get_json(f"https://restapi.amap.com/v3/place/text?{q}")
+
     if data.get("status") != "1":
         raise RuntimeError(f"高德 POI 搜索失败: {data.get('info')}")
     pois = []
@@ -829,15 +879,17 @@ def amap_poi_search(keywords: str, city: str = "") -> str:
             if ps and ps not in prefix and ps not in raw_addr:
                 prefix += ps
         full_addr = (prefix + raw_addr) or str(p.get("name") or "")
-        pois.append(
-            {
-                "name": p.get("name"),
-                "address": full_addr,
-                "location": p.get("location"),
-                "type": p.get("type"),
-                "tel": p.get("tel"),
-            }
-        )
+        item = {
+            "name": p.get("name"),
+            "address": full_addr,
+            "location": p.get("location"),
+            "type": p.get("type"),
+            "tel": p.get("tel"),
+        }
+        dist = p.get("distance")
+        if dist not in (None, "", []):
+            item["distance_m"] = dist
+        pois.append(item)
     return json.dumps({"count": len(pois), "pois": pois}, ensure_ascii=False)
 
 

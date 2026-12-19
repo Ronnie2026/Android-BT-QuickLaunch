@@ -3,6 +3,7 @@ package com.benbenyu.btquicklaunch;
 public class HomeApplication extends android.app.Application {
   public void onCreate() {
     super.onCreate();
+    DirectNet.init(this);
     AppLog.init(new java.io.File(getFilesDir(), "logs"), getApplicationInfo().uid);
     final Thread.UncaughtExceptionHandler previous = Thread.getDefaultUncaughtExceptionHandler();
     Thread.setDefaultUncaughtExceptionHandler(
@@ -26,18 +27,6 @@ public class HomeApplication extends android.app.Application {
             migration.putBoolean(i + "voice", true);
         migration.putBoolean("doubao_voice_v1", true).apply();
       }
-      for (int i = 0; i < 4; i++)
-        if (slots
-            .getString(i + "pkg", i == 3 ? "com.tencent.qqmusic" : "")
-            .equals("com.tencent.qqmusic"))
-          slots
-              .edit()
-              .putString(i + "pkg", "com.larus.nova")
-              .putString(i + "name", "豆包")
-              .putBoolean(i + "voice", true)
-              .remove(i + "icon")
-              .putString(i + "before", "")
-              .apply();
     } catch (Exception ignored) {
     }
     if (android.os.Build.VERSION.SDK_INT >= 30)

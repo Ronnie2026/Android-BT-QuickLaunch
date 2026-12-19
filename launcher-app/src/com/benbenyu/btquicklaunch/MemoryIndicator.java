@@ -30,6 +30,7 @@ public final class MemoryIndicator extends TextView {
   public MemoryIndicator(Context context, boolean paper) {
     super(context);
     setTextSize(13);
+    setSingleLine(true);
     setTextColor(paper ? 0xff333333 : 0xffb9c4d1);
     setGravity(Gravity.CENTER_VERTICAL);
     android.graphics.drawable.Drawable chip = new android.graphics.drawable.Drawable() {

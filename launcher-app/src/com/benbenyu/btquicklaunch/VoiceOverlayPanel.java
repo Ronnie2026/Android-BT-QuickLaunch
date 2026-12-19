@@ -33,8 +33,6 @@ import android.widget.TextView;
  */
 final class VoiceOverlayPanel {
   interface Actions {
-    void onSpeakAgain();
-
     void onDismiss();
   }
 
@@ -239,45 +237,6 @@ final class VoiceOverlayPanel {
     replyText.setVisibility(View.GONE);
     scroll.addView(replyText);
     card.addView(scroll, sp);
-
-    LinearLayout bottom = new LinearLayout(appContext);
-    bottom.setOrientation(LinearLayout.HORIZONTAL);
-    bottom.setGravity(Gravity.CENTER_VERTICAL);
-    bottom.setPadding(0, dp(12), 0, 0);
-
-    TextView closeBtn = new TextView(appContext);
-    closeBtn.setText("退出关闭");
-    closeBtn.setTextSize(15);
-    closeBtn.setTypeface(Typeface.DEFAULT_BOLD);
-    closeBtn.setGravity(Gravity.CENTER);
-    closeBtn.setTextColor(Color.WHITE);
-    closeBtn.setBackground(IosUi.roundRect(0xff3a3a3c, 14, appContext));
-    closeBtn.setMinHeight(dp(44));
-    closeBtn.setPadding(dp(16), dp(10), dp(16), dp(10));
-    closeBtn.setOnClickListener(
-        v -> {
-          if (actions != null) actions.onDismiss();
-          else hide();
-        });
-    LinearLayout.LayoutParams closeLp = new LinearLayout.LayoutParams(0, -2, 1f);
-    closeLp.rightMargin = dp(10);
-    bottom.addView(closeBtn, closeLp);
-
-    TextView speakBtn = new TextView(appContext);
-    speakBtn.setText("继续对话");
-    speakBtn.setTextSize(15);
-    speakBtn.setTypeface(Typeface.DEFAULT_BOLD);
-    speakBtn.setGravity(Gravity.CENTER);
-    speakBtn.setTextColor(Color.WHITE);
-    speakBtn.setBackground(IosUi.roundRect(0xff0a84ff, 14, appContext));
-    speakBtn.setMinHeight(dp(44));
-    speakBtn.setPadding(dp(16), dp(10), dp(16), dp(10));
-    speakBtn.setOnClickListener(
-        v -> {
-          if (actions != null) actions.onSpeakAgain();
-        });
-    bottom.addView(speakBtn, new LinearLayout.LayoutParams(0, -2, 1f));
-    card.addView(bottom);
 
     rootView = card;
   }

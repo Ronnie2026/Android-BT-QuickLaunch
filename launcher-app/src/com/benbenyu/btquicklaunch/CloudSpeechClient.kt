@@ -75,6 +75,83 @@ internal object CloudSpeechClient {
     return transcribeOpenAiWav(endpoint, apiKey, model, wav)
   }
 
+  fun supportsStreamingVolcTts(endpoint: String): Boolean {
+    return endpoint.contains("openspeech.bytedance.com", ignoreCase = true)
+  }
+
+  @Throws(Exception::class)
+  fun streamVolcPcm(
+    endpoint: String,
+    apiKey: String,
+    model: String,
+    voice: String,
+    text: String,
+    sampleRate: Int = 24_000,
+    isCancelled: () -> Boolean,
+    onChunk: (ByteArray) -> Unit
+  ): Boolean {
+    if (endpoint.isBlank() || apiKey.isBlank() || text.isBlank()) return false
+    val resId = if (model.isBlank() || model == "tts-1") "seed-tts-2.0" else model
+    val speaker = if (voice.isBlank() || voice == "alloy") "zh_female_vv_uranus_bigtts" else voice
+
+    val payload = JSONObject()
+      .put("user", JSONObject().put("uid", "btquicklaunch"))
+      .put(
+        "req_params",
+        JSONObject()
+          .put("text", text)
+          .put("speaker", speaker)
+          .put("audio_params", JSONObject().put("format", "pcm").put("sample_rate", sampleRate))
+      )
+
+    val conn = DirectNet.openConnection(endpoint).apply {
+      connectTimeout = CONNECT_TIMEOUT_MS
+      readTimeout = READ_TIMEOUT_MS
+      requestMethod = "POST"
+      doOutput = true
+      setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+      setRequestProperty("X-Api-Key", apiKey)
+      setRequestProperty("X-Api-Resource-Id", resId)
+    }
+
+    var gotAudio = false
+    try {
+      conn.outputStream.use { os ->
+        os.write(payload.toString().toByteArray(StandardCharsets.UTF_8))
+      }
+      if (isCancelled()) return false
+      val code = conn.responseCode
+      if (code !in 200..299) {
+        val err = conn.errorStream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }.orEmpty()
+        throw IOException("火山流式 TTS 错误 ($code): $err")
+      }
+      conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { br ->
+        while (!isCancelled()) {
+          val line = br.readLine() ?: break
+          val trimmed = line.trim()
+          if (trimmed.isEmpty() || !trimmed.startsWith("{")) continue
+          val obj = JSONObject(trimmed)
+          val respCode = obj.optInt("code", 0)
+          if (respCode != 0 && respCode != 20000000) {
+            throw IOException("火山流式 TTS 合成失败 ($respCode): ${obj.optString("message")}")
+          }
+          val b64 = obj.optString("data", "")
+          if (b64.isNotEmpty()) {
+            val pcm = Base64.decode(b64, Base64.DEFAULT)
+            if (pcm.isNotEmpty()) {
+              gotAudio = true
+              onChunk(pcm)
+            }
+          }
+          if (respCode == 20000000) break
+        }
+      }
+      return gotAudio && !isCancelled()
+    } finally {
+      conn.disconnect()
+    }
+  }
+
   @Throws(Exception::class)
   fun synthesizeToFile(
     endpoint: String,
@@ -110,7 +187,7 @@ internal object CloudSpeechClient {
     val port = if (uri.port > 0) uri.port else 443
     val path = if (uri.rawPath.isNullOrEmpty()) "/api/v3/sauc/bigmodel_nostream" else uri.rawPath
 
-    val rawSocket = Socket()
+    val rawSocket = DirectNet.createDirectSocket()
     val socket: SSLSocket
     try {
       rawSocket.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
@@ -265,7 +342,7 @@ internal object CloudSpeechClient {
           .put("audio_params", JSONObject().put("format", "mp3").put("sample_rate", 24000))
       )
 
-    val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+    val conn = DirectNet.openConnection(endpoint).apply {
       connectTimeout = CONNECT_TIMEOUT_MS
       readTimeout = READ_TIMEOUT_MS
       requestMethod = "POST"
@@ -320,7 +397,7 @@ internal object CloudSpeechClient {
     wavBytes: ByteArray
   ): String {
     val boundary = "----BtQuickLaunchAsr${System.currentTimeMillis()}"
-    val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+    val conn = DirectNet.openConnection(endpoint).apply {
       connectTimeout = CONNECT_TIMEOUT_MS
       readTimeout = READ_TIMEOUT_MS
       requestMethod = "POST"
@@ -367,7 +444,7 @@ internal object CloudSpeechClient {
       .put("input", text)
       .put("voice", voice)
       .put("response_format", "mp3")
-    val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+    val conn = DirectNet.openConnection(endpoint).apply {
       connectTimeout = CONNECT_TIMEOUT_MS
       readTimeout = READ_TIMEOUT_MS
       requestMethod = "POST"

@@ -515,7 +515,7 @@ public class MainActivity extends Activity {
     if (wasGearOpen) gearMenuDialog.dismiss();
     boolean wasSettingsOpen = settingsDialog != null && settingsDialog.isShowing();
     if (wasSettingsOpen) settingsDialog.dismiss();
-    draw();
+    draw(newConfig.orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT);
     if (wasSettingsOpen) settingsPanel();
     else if (wasGearOpen) showGearMenu();
     getWindow().getDecorView().setSystemUiVisibility(5894);
@@ -737,11 +737,59 @@ public class MainActivity extends Activity {
     return cell;
   }
 
+  /** Single-row status bar that auto-scales uniformly when content exceeds available width. */
+  static final class AdaptiveStatusBar extends ViewGroup {
+    final LinearLayout row;
+
+    AdaptiveStatusBar(Context context) {
+      super(context);
+      setClipChildren(false);
+      setClipToPadding(false);
+      row = new LinearLayout(context);
+      row.setOrientation(LinearLayout.HORIZONTAL);
+      row.setGravity(Gravity.CENTER_VERTICAL | Gravity.RIGHT);
+      row.setClipChildren(false);
+      row.setClipToPadding(false);
+      addView(row, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT));
+    }
+
+    @Override
+    protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+      int width = MeasureSpec.getSize(widthMeasureSpec);
+      int height = MeasureSpec.getSize(heightMeasureSpec);
+      int availW = Math.max(0, width - getPaddingLeft() - getPaddingRight());
+      int availH = Math.max(0, height - getPaddingTop() - getPaddingBottom());
+      row.measure(
+          MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED),
+          MeasureSpec.makeMeasureSpec(availH, MeasureSpec.EXACTLY));
+      int naturalW = row.getMeasuredWidth();
+      int naturalH = row.getMeasuredHeight();
+      float scale = (availW > 0 && naturalW > availW) ? ((float) availW / (float) naturalW) : 1f;
+      row.setPivotX(naturalW);
+      row.setPivotY(naturalH / 2f);
+      row.setScaleX(scale);
+      row.setScaleY(scale);
+      setMeasuredDimension(width, height);
+    }
+
+    @Override
+    protected void onLayout(boolean changed, int l, int t, int r, int b) {
+      int naturalW = row.getMeasuredWidth();
+      int naturalH = row.getMeasuredHeight();
+      int right = (r - l) - getPaddingRight();
+      int top = getPaddingTop() + Math.max(0, ((b - t) - getPaddingTop() - getPaddingBottom() - naturalH) / 2);
+      row.layout(right - naturalW, top, right, top + naturalH);
+    }
+  }
+
   void draw() {
+    draw(isPortrait());
+  }
+
+  void draw(boolean portrait) {
     clearCleanFeedback();
     for (CircularIconView icon : activityIcons) if (icon != null) icon.stopPulse();
     if (networkIndicators != null) networkIndicators.stop();
-    boolean portrait = isPortrait();
     FrameLayout root = new FrameLayout(this);
     desktopRoot = root;
     root.setBackgroundColor(Color.BLACK);
@@ -759,7 +807,7 @@ public class MainActivity extends Activity {
       LinearLayout col = new LinearLayout(this);
       col.setOrientation(LinearLayout.VERTICAL);
       col.setGravity(Gravity.CENTER);
-      col.setPadding(dp(20), dp(96), dp(20), dp(84));
+      col.setPadding(dp(20), dp(60), dp(20), dp(84));
       root.addView(col, new FrameLayout.LayoutParams(-1, -1));
       for (int r = 0; r < 2; r++) {
         LinearLayout line = new LinearLayout(this);
@@ -778,33 +826,14 @@ public class MainActivity extends Activity {
       cleanHolder.addView(cleanCell, new FrameLayout.LayoutParams(dp(112), dp(112), Gravity.CENTER));
     }
 
-    LinearLayout statusBar = new LinearLayout(this);
-    statusBar.setGravity(Gravity.CENTER_VERTICAL | Gravity.RIGHT);
-    LinearLayout statusRow2 = null;
-    if (!portrait) {
-      FrameLayout.LayoutParams statusParams =
-          new FrameLayout.LayoutParams(-2, dp(36), Gravity.TOP | Gravity.RIGHT);
-      statusParams.topMargin = dp(10);
-      statusParams.rightMargin = dp(12);
-      root.addView(statusBar, statusParams);
-    } else {
-      LinearLayout statusWrap = new LinearLayout(this);
-      statusWrap.setOrientation(LinearLayout.VERTICAL);
-      statusWrap.setGravity(Gravity.RIGHT);
-      FrameLayout.LayoutParams wrapParams =
-          new FrameLayout.LayoutParams(-1, -2, Gravity.TOP | Gravity.RIGHT);
-      wrapParams.topMargin = dp(10);
-      wrapParams.leftMargin = dp(8);
-      wrapParams.rightMargin = dp(10);
-      statusWrap.addView(statusBar, new LinearLayout.LayoutParams(-2, dp(36)));
-      statusRow2 = new LinearLayout(this);
-      statusRow2.setGravity(Gravity.CENTER_VERTICAL | Gravity.RIGHT);
-      LinearLayout.LayoutParams r2Lp = new LinearLayout.LayoutParams(-2, dp(34));
-      r2Lp.topMargin = dp(2);
-      statusWrap.addView(statusRow2, r2Lp);
-      root.addView(statusWrap, wrapParams);
-    }
-    LinearLayout resourceBar = statusRow2 != null ? statusRow2 : statusBar;
+    AdaptiveStatusBar adaptiveStatus = new AdaptiveStatusBar(this);
+    adaptiveStatus.setPadding(dp(10), 0, dp(12), 0);
+    FrameLayout.LayoutParams statusParams =
+        new FrameLayout.LayoutParams(-1, dp(36), Gravity.TOP | Gravity.RIGHT);
+    statusParams.topMargin = dp(10);
+    root.addView(adaptiveStatus, statusParams);
+    LinearLayout statusBar = adaptiveStatus.row;
+    LinearLayout resourceBar = statusBar;
 
     boolean paper = lightPaper();
     if (memoryIndicator != null) memoryIndicator.stop();
@@ -828,6 +857,7 @@ public class MainActivity extends Activity {
     statusBar.addView(vpnIcon, vpnParams);
 
     vpnRegionBadge = new TextView(this);
+    vpnRegionBadge.setSingleLine(true);
     vpnRegionBadge.setTextSize(11);
     vpnRegionBadge.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
     vpnRegionBadge.setGravity(Gravity.CENTER_VERTICAL);

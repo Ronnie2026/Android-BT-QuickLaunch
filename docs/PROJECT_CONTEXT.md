@@ -2,7 +2,7 @@
 
 [简体中文](PROJECT_CONTEXT.zh-CN.md)
 
-Implementation baseline: v1.8.8 (with unreleased Kotlin cloud voice assistant & MCP changes in the working tree). This document describes the current codebase, not a promise about future third-party app versions.
+Implementation baseline: v1.8.9. This document describes the current codebase, not a promise about future third-party app versions.
 
 ## Purpose and operating environment
 
@@ -22,7 +22,7 @@ Package: `com.benbenyu.btquicklaunch`. Device-specific keyboard configuration li
 
 The integrated third-party voice-entry targets are GPT, Doubao and Gemini. Grok (`ai.x.grok`) and Grok Bot (`ai.x.grok.bot`) defaults have been removed, and neither has an automatic voice-entry adapter. Installing an app or including it in the proxy list does not add such an adapter.
 
-Separately from third-party app voice entry, the built-in Kotlin `VoiceAssistantService` provides on-demand 16 kHz PCM capture (no idle mic or offline `sherpa-onnx` models), Volcengine Seed-ASR 2.0 WebSocket & Seed-TTS 2.0 HTTP (with OpenAI-compatible and Android TTS fallbacks), deterministic local commands (`LocalAgentTools`), Volcano Engine Ark (Doubao) Function Calling (`ArkAgentClient`), phone-side places/memory caching (`LocalMemoryCache`), and remote MCP tool execution (`McpClient` + companion `mcpserver/server.py` with 18 tools and a mobile web console).
+Separately from third-party app voice entry, the built-in Kotlin `VoiceAssistantService` provides on-demand 16 kHz PCM capture (no idle mic or offline `sherpa-onnx` models), direct non-VPN networking (`DirectNet`), Volcengine Seed-ASR 2.0 WebSocket & Seed-TTS 2.0 streaming PCM (`AudioTrack`) playback (with OpenAI-compatible and Android TTS fallbacks), deterministic local commands & fresh GPS lookup (`LocalAgentTools`), Volcano Engine Ark (Doubao) Function Calling (`ArkAgentClient`), phone-side places/memory caching (`LocalMemoryCache`), and remote MCP tool execution (`McpClient` + companion `mcpserver/server.py` with 18 tools and a mobile web console).
 
 ## What “button recognition” means here
 
@@ -95,7 +95,7 @@ Start with [ARCHITECTURE.md](ARCHITECTURE.md), [STATUS.md](STATUS.md) and [VOICE
 | Bluetooth state and recovery | `HidConnectionManager.java`, `RootHidProvider.java`, `RootHidConnect.java` |
 | Event settings and offline audio | `ReminderEvent.java`, `ReminderAudio.java`, `OfflineVoiceAlerts.java`, `SystemTonePlayer.java` |
 | Memory and idle lifecycle | `MemoryIndicator.java`, `IdlePower.java` |
-| Cloud voice assistant, Ark agent & MCP | `VoiceAssistantService.kt`, `CloudSpeechClient.kt`, `ArkAgentClient.java`, `McpClient.java`, `LocalAgentTools.java`, `LocalMemoryCache.java`, `VoiceOverlayPanel.java`, `mcpserver/server.py` |
+| Cloud voice assistant, Ark agent & MCP | `VoiceAssistantService.kt`, `CloudSpeechClient.kt`, `DirectNet.java`, `ArkAgentClient.java`, `McpClient.java`, `LocalAgentTools.java`, `LocalMemoryCache.java`, `VoiceOverlayPanel.java`, `mcpserver/server.py` |
 | Backup validation and diagnostics | `ConfigBackup.java`, `AppLog.java`, `HomeApplication.java` |
 
 Useful local log events include `HID_ACTION`, `LAUNCH`, `VOICE_REQUEST`, `VOICE_CLICK_ATTEMPT`, `VOICE_ALREADY_ACTIVE` and `VOICE_TIMEOUT`. For Doubao/Gemini, correlate attempts with recognized call controls and observed UI; do not equate `accepted=true` with successful call entry. Earlier `VOICE_CLICKED` events only establish that a click request was accepted.

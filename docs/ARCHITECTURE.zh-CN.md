@@ -6,7 +6,7 @@
 
 | 类 | 职责 |
 |---|---|
-| `MainActivity` | 横竖屏自适应桌面、四个应用位、排序、壁纸、主题、亮度和设置 |
+| `MainActivity` | 横竖屏自适应桌面（含 `AdaptiveStatusBar` 单行自适应缩放状态栏）、四个应用位、排序、壁纸、主题、亮度和设置 |
 | `ButtonService` | 指定键盘的无障碍按键过滤、双击、三键组合及语音按钮检测 |
 | `SmsBarkForwarder`／`SmsForwardReceiver` | Bark 与 Webhook 双通道短信自动转发，含长短信拼接、`_id` 游标去重、本地持久化重试队列与网络恢复补发 |
 | `ProxyGuard` | 本地网络、VPN 接口、Clash Meta 应用或原生 mihomo/clash 内核（软路由透明代理）进程／端口检查，以及可选经本地代理端口的出口国家探测 |
@@ -27,8 +27,9 @@
 | `AppLog`／`HomeApplication` | 每日日志、14 天清理、崩溃与上次退出原因 |
 | `OfflineVoiceAlerts` | 有上限的离线音频队列、连接事件优先、播放超时和生命周期清理 |
 | `AppUpdater`／`UpdateApkProvider` | 应用内 GitHub Releases 检查更新、APK 校验下载与受限 `content://` 安装桥接 |
-| `VoiceAssistantService`／`CloudSpeechClient` | Kotlin 编写的 Android 11 按需麦克风前台服务（蓝牙 1/2/3 任意键或桌面底部麦克风条长按触发），接入火山引擎 Seed-ASR 2.0 流式识别与 Seed-TTS 2.0 真人合成（兼容 OpenAI 语音接口与系统 TTS 兜底） |
-| `ArkAgentClient`／`McpClient`／`LocalAgentTools` | 火山方舟豆包推理 Agent 循环、Streamable HTTP 与 HTTP+SSE MCP 客户端，以及本机应用启动与设备状态快捷工具 |
+| `VoiceAssistantService`／`CloudSpeechClient` | Kotlin 编写的 Android 11 按需麦克风前台服务（蓝牙 1/2/3 任意键或桌面底部麦克风条触发），接入火山引擎 Seed-ASR 2.0 流式识别与 Seed-TTS 2.0 流式 PCM（`AudioTrack`）边下边播（兼容 OpenAI 语音接口与系统 TTS 兜底） |
+| `DirectNet` | 将语音助手 HTTP/WebSocket 请求直接绑定至非 VPN 物理网络（`Proxy.NO_PROXY`，Wi-Fi 优先于蜂窝） |
+| `ArkAgentClient`／`McpClient`／`LocalAgentTools` | 火山方舟豆包推理 Agent 循环（多工具并发执行、工具预热）、Streamable HTTP（`Mcp-Session-Id` 会话复用）与 HTTP+SSE MCP 客户端，以及本机快捷控制与实时 GPS 工具 |
 | `VoiceAssistantConfig`／`VoiceOverlayPanel`／`VoiceAssistantSettingsUi`／`SiriTonePlayer` | 语音助手与 MCP 配置模型、Siri 边缘流光跑马灯与状态卡片、iPhone 风格双音提示音及设置管理界面 |
 | `LocalMemoryCache` | 云端收藏地点库与记忆的手机端缓存（SharedPreferences + 时间戳 + SHA-256 哈希），每 30 分钟或执行 `save_*`／`delete_*` 工具后通过基于哈希的 `/api/memories/sync` 接口刷新；注入豆包系统提示词，数据变化时同步清空 MCP 工具列表缓存 |
 | `mcpserver/` | 云端统一 MCP 服务（Python `mcp` 2.x + `uvicorn` + SQLite）：收藏地点库（GCJ-02 + WGS-84）、记忆、高德工具、Bark 提醒、桥接本机 `tesla-cn-mcp` 的特斯拉多途径点导航、工具级启停开关、调用日志，以及适配手机的 Web 控制台 |

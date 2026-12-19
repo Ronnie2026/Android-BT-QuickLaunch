@@ -27,7 +27,7 @@ final class ArkAgentClient {
   private static final int READ_TIMEOUT_MS = 45000;
   private static final long HISTORY_TTL_MS = 180_000L;
   private static final int MAX_HISTORY_PAIRS = 4;
-  private static final long MCP_TOOLS_CACHE_TTL_MS = 300_000L;
+  private static final long MCP_TOOLS_CACHE_TTL_MS = 900_000L;
 
   private static final class CachedTools {
     final long fetchedAtMs;
@@ -45,6 +45,30 @@ final class ArkAgentClient {
     synchronized (MCP_TOOLS_CACHE) {
       MCP_TOOLS_CACHE.clear();
     }
+  }
+
+  static void warmupToolsAsync(final SharedPreferences p) {
+    if (p == null) return;
+    Thread t =
+        new Thread(
+            () -> {
+              try {
+                List<VoiceAssistantConfig.McpServerConfig> servers =
+                    VoiceAssistantConfig.getMcpServers(p);
+                for (VoiceAssistantConfig.McpServerConfig srv : servers) {
+                  if (!srv.enabled) continue;
+                  try {
+                    getCachedOrFetchTools(srv);
+                  } catch (Exception e) {
+                    AppLog.write("MCP_WARMUP_ERR server=" + srv.url + " err=" + e.getMessage(), null);
+                  }
+                }
+              } catch (Throwable ignored) {
+              }
+            },
+            "mcp-warmup");
+    t.setDaemon(true);
+    t.start();
   }
   private static final List<String[]> RECENT_HISTORY = new ArrayList<>();
   private static long lastTurnAtMs = 0L;
@@ -84,13 +108,6 @@ final class ArkAgentClient {
     String model = VoiceAssistantConfig.getArkModel(p);
     String systemPrompt =
         VoiceAssistantConfig.getSystemPrompt(p) + LocalMemoryCache.formatAddressContext(p);
-
-    if (VoiceAssistantConfig.useProxyGuard(p)) {
-      ProxyGuard.Status net = ProxyGuard.check(c);
-      if (!net.ready()) {
-        throw new IllegalStateException("网络或代理未就绪（" + net.summary() + "）");
-      }
-    }
 
     if (listener != null) listener.onStatus("正在加载工具与思考…");
 
@@ -149,12 +166,14 @@ final class ArkAgentClient {
       JSONObject body = new JSONObject();
       body.put("model", model);
       body.put("messages", messages);
+      body.put("max_tokens", 256);
       body.put("thinking", new JSONObject().put("type", "disabled"));
       if (tools.length() > 0) {
         body.put("tools", tools);
         body.put("tool_choice", "auto");
       }
 
+      long llmStart = System.currentTimeMillis();
       JSONObject resp;
       try {
         resp = postChatCompletions(endpoint, apiKey, body);
@@ -166,6 +185,7 @@ final class ArkAgentClient {
           throw e;
         }
       }
+      long llmMs = System.currentTimeMillis() - llmStart;
       JSONArray choices = resp.optJSONArray("choices");
       if (choices == null || choices.length() == 0) {
         throw new IOException("火山方舟返回空 choices: " + resp);
@@ -174,6 +194,14 @@ final class ArkAgentClient {
       messages.put(message);
 
       JSONArray toolCalls = message.optJSONArray("tool_calls");
+      AppLog.write(
+          "ARK_LLM round="
+              + round
+              + " ms="
+              + llmMs
+              + " tool_calls="
+              + (toolCalls == null ? 0 : toolCalls.length()),
+          null);
       if (toolCalls == null || toolCalls.length() == 0) {
         String content = message.optString("content", "").trim();
         String finalReply = content.isEmpty() ? "已完成操作" : content;
@@ -191,62 +219,122 @@ final class ArkAgentClient {
         return finalReply;
       }
 
-      for (int i = 0; i < toolCalls.length(); i++) {
-        JSONObject tc = toolCalls.getJSONObject(i);
-        String callId = tc.optString("id", "call_" + round + "_" + i);
-        JSONObject fn = tc.optJSONObject("function");
-        String fnName = fn == null ? "" : fn.optString("name", "");
-        String argStr = fn == null ? "{}" : fn.optString("arguments", "{}");
-        JSONObject args;
-        try {
-          args = argStr.trim().isEmpty() ? new JSONObject() : new JSONObject(argStr);
-        } catch (Exception ignored) {
-          args = new JSONObject();
+      final int curRound = round;
+      final int tcCount = toolCalls.length();
+      final JSONObject[] toolMsgs = new JSONObject[tcCount];
+      if (tcCount == 1) {
+        toolMsgs[0] =
+            executeSingleToolCall(
+                c, p, curRound, 0, toolCalls.getJSONObject(0), remoteTools, listener, turnPoiNotes);
+      } else {
+        final java.util.concurrent.CountDownLatch latch =
+            new java.util.concurrent.CountDownLatch(tcCount);
+        for (int i = 0; i < tcCount; i++) {
+          final int idx = i;
+          final JSONObject tc = toolCalls.getJSONObject(i);
+          Thread worker =
+              new Thread(
+                  () -> {
+                    try {
+                      toolMsgs[idx] =
+                          executeSingleToolCall(
+                              c, p, curRound, idx, tc, remoteTools, listener, turnPoiNotes);
+                    } catch (Throwable t) {
+                      try {
+                        JSONObject errMsg = new JSONObject();
+                        errMsg.put("role", "tool");
+                        errMsg.put("tool_call_id", tc.optString("id", "call_" + curRound + "_" + idx));
+                        errMsg.put("content", "工具执行异常: " + t.getMessage());
+                        toolMsgs[idx] = errMsg;
+                      } catch (Throwable ignored) {
+                      }
+                    } finally {
+                      latch.countDown();
+                    }
+                  },
+                  "va-tool-" + idx);
+          worker.setDaemon(true);
+          worker.start();
         }
-
-        String result;
-        if (LocalAgentTools.isLocalTool(fnName)) {
-          if (listener != null) listener.onToolCall("本机: " + fnName);
-          result = LocalAgentTools.executeTool(c, fnName, args);
-        } else if (remoteTools.containsKey(fnName)) {
-          RemoteToolBinding binding = remoteTools.get(fnName);
-          String srvLabel =
-              (binding.server.name != null && !binding.server.name.isEmpty())
-                  ? binding.server.name
-                  : "MCP";
-          if (listener != null) listener.onToolCall(srvLabel + ": " + binding.originalToolName);
-          try {
-            result = McpClient.callTool(binding.server, binding.originalToolName, args);
-            if ("tesla_navigate_stops".equals(binding.originalToolName)
-                && result != null
-                && result.contains("\"ok\": true")) {
-              carNavDispatched = true;
-            }
-            if ("amap_poi_search".equals(binding.originalToolName) && result != null) {
-              appendPoiCandidateSummary(turnPoiNotes, args.optString("keywords", ""), result);
-            }
-            if ("save_memory".equals(binding.originalToolName)
-                || "delete_memory".equals(binding.originalToolName)
-                || "save_place".equals(binding.originalToolName)
-                || "delete_place".equals(binding.originalToolName)) {
-              LocalMemoryCache.syncAsync(c, p, true);
-            }
-          } catch (Exception e) {
-            invalidateToolsCache(binding.server);
-            result = "MCP 工具调用失败: " + e.getMessage();
-          }
-        } else {
-          result = "未找到工具: " + fnName;
-        }
-
-        JSONObject toolMsg = new JSONObject();
-        toolMsg.put("role", "tool");
-        toolMsg.put("tool_call_id", callId);
-        toolMsg.put("content", result == null ? "" : result);
-        messages.put(toolMsg);
+        latch.await(30, java.util.concurrent.TimeUnit.SECONDS);
+      }
+      for (JSONObject tm : toolMsgs) {
+        if (tm != null) messages.put(tm);
       }
     }
     return "工具调用轮次已达上限，请简化指令后再试。";
+  }
+
+  private static JSONObject executeSingleToolCall(
+      Context c,
+      SharedPreferences p,
+      int round,
+      int idx,
+      JSONObject tc,
+      Map<String, RemoteToolBinding> remoteTools,
+      Listener listener,
+      StringBuilder turnPoiNotes)
+      throws Exception {
+    String callId = tc.optString("id", "call_" + round + "_" + idx);
+    JSONObject fn = tc.optJSONObject("function");
+    String fnName = fn == null ? "" : fn.optString("name", "");
+    String argStr = fn == null ? "{}" : fn.optString("arguments", "{}");
+    JSONObject args;
+    try {
+      args = argStr.trim().isEmpty() ? new JSONObject() : new JSONObject(argStr);
+    } catch (Exception ignored) {
+      args = new JSONObject();
+    }
+
+    String result;
+    if (LocalAgentTools.isLocalTool(fnName)) {
+      if (listener != null) listener.onToolCall("本机: " + fnName);
+      result = LocalAgentTools.executeTool(c, fnName, args);
+    } else if (remoteTools.containsKey(fnName)) {
+      RemoteToolBinding binding = remoteTools.get(fnName);
+      String srvLabel =
+          (binding.server.name != null && !binding.server.name.isEmpty())
+              ? binding.server.name
+              : "MCP";
+      if (listener != null) listener.onToolCall(srvLabel + ": " + binding.originalToolName);
+      try {
+        long mcpStart = System.currentTimeMillis();
+        result = McpClient.callTool(binding.server, binding.originalToolName, args);
+        AppLog.write(
+            "MCP_CALL tool="
+                + binding.originalToolName
+                + " ms="
+                + (System.currentTimeMillis() - mcpStart),
+            null);
+        if ("tesla_navigate_stops".equals(binding.originalToolName)
+            && result != null
+            && result.contains("\"ok\": true")) {
+          carNavDispatched = true;
+        }
+        if ("amap_poi_search".equals(binding.originalToolName) && result != null) {
+          synchronized (turnPoiNotes) {
+            appendPoiCandidateSummary(turnPoiNotes, args.optString("keywords", ""), result);
+          }
+        }
+        if ("save_memory".equals(binding.originalToolName)
+            || "delete_memory".equals(binding.originalToolName)
+            || "save_place".equals(binding.originalToolName)
+            || "delete_place".equals(binding.originalToolName)) {
+          LocalMemoryCache.syncAsync(c, p, true);
+        }
+      } catch (Exception e) {
+        invalidateToolsCache(binding.server);
+        result = "MCP 工具调用失败: " + e.getMessage();
+      }
+    } else {
+      result = "未找到工具: " + fnName;
+    }
+
+    JSONObject toolMsg = new JSONObject();
+    toolMsg.put("role", "tool");
+    toolMsg.put("tool_call_id", callId);
+    toolMsg.put("content", result == null ? "" : result);
+    return toolMsg;
   }
 
   private static void appendPoiCandidateSummary(
@@ -285,7 +373,16 @@ final class ArkAgentClient {
         return cached.tools;
       }
     }
+    long t0 = System.currentTimeMillis();
     List<McpClient.McpTool> fresh = McpClient.listTools(srv);
+    AppLog.write(
+        "MCP_LIST_OK server="
+            + srv.url
+            + " count="
+            + fresh.size()
+            + " ms="
+            + (System.currentTimeMillis() - t0),
+        null);
     synchronized (MCP_TOOLS_CACHE) {
       MCP_TOOLS_CACHE.put(key, new CachedTools(System.currentTimeMillis(), fresh));
     }
@@ -321,7 +418,7 @@ final class ArkAgentClient {
 
   private static JSONObject postChatCompletions(String endpoint, String apiKey, JSONObject body)
       throws Exception {
-    HttpURLConnection conn = (HttpURLConnection) new URL(endpoint).openConnection();
+    HttpURLConnection conn = DirectNet.openConnection(endpoint);
     try {
       conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
       conn.setReadTimeout(READ_TIMEOUT_MS);

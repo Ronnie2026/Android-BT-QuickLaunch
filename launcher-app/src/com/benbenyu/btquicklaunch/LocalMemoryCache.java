@@ -96,7 +96,7 @@ final class LocalMemoryCache {
       String syncUrl =
           base + "/api/memories/sync?hash=" + URLEncoder.encode(localHash, "UTF-8");
 
-      HttpURLConnection conn = (HttpURLConnection) new URL(syncUrl).openConnection();
+      HttpURLConnection conn = DirectNet.openConnection(syncUrl);
       String body;
       try {
         conn.setConnectTimeout(5000);

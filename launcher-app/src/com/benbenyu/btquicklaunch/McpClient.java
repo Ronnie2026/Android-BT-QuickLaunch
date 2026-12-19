@@ -26,7 +26,52 @@ import org.json.JSONObject;
 final class McpClient {
   private static final int CONNECT_TIMEOUT_MS = 10000;
   private static final int READ_TIMEOUT_MS = 25000;
+  private static final long SESSION_TTL_MS = 600_000L;
   private static final AtomicInteger NEXT_ID = new AtomicInteger(1);
+
+  private static final class CachedSession {
+    final String sessionId;
+    final long updatedAtMs;
+
+    CachedSession(String sessionId, long updatedAtMs) {
+      this.sessionId = sessionId;
+      this.updatedAtMs = updatedAtMs;
+    }
+  }
+
+  private static final java.util.Map<String, CachedSession> SESSION_CACHE =
+      new java.util.HashMap<>();
+
+  private static String serverKey(VoiceAssistantConfig.McpServerConfig server) {
+    return (server.url == null ? "" : server.url.trim()) + "|" + server.transport;
+  }
+
+  private static String getCachedSession(VoiceAssistantConfig.McpServerConfig server) {
+    String key = serverKey(server);
+    long now = System.currentTimeMillis();
+    synchronized (SESSION_CACHE) {
+      CachedSession cs = SESSION_CACHE.get(key);
+      if (cs != null && now - cs.updatedAtMs < SESSION_TTL_MS) {
+        return cs.sessionId;
+      }
+      SESSION_CACHE.remove(key);
+      return null;
+    }
+  }
+
+  private static void saveCachedSession(
+      VoiceAssistantConfig.McpServerConfig server, String sid) {
+    if (sid == null || sid.trim().isEmpty()) return;
+    synchronized (SESSION_CACHE) {
+      SESSION_CACHE.put(serverKey(server), new CachedSession(sid.trim(), System.currentTimeMillis()));
+    }
+  }
+
+  private static void clearCachedSession(VoiceAssistantConfig.McpServerConfig server) {
+    synchronized (SESSION_CACHE) {
+      SESSION_CACHE.remove(serverKey(server));
+    }
+  }
 
   static final class McpTool {
     final String name;
@@ -111,6 +156,24 @@ final class McpClient {
   private static List<McpTool> executeOverStreamableHttp(
       VoiceAssistantConfig.McpServerConfig server, String callToolName, ToolCallCarrier carrier)
       throws Exception {
+    // Fast-path: reuse cached MCP session to avoid 2 extra initialize round-trips per tool call.
+    if (callToolName != null && carrier != null) {
+      String cachedSid = getCachedSession(server);
+      if (cachedSid != null) {
+        try {
+          AtomicReference<String> sidRef = new AtomicReference<>(cachedSid);
+          JSONObject callReq = buildCallToolRequest(callToolName, carrier.arguments);
+          JSONObject callResp = postStreamable(server, callReq, sidRef, true);
+          checkRpcError(callResp, "tools/call");
+          saveCachedSession(server, sidRef.get());
+          carrier.resultOut.set(extractToolResultText(callResp.optJSONObject("result")));
+          return null;
+        } catch (Exception ignored) {
+          clearCachedSession(server);
+        }
+      }
+    }
+
     AtomicReference<String> sessionId = new AtomicReference<>(null);
     JSONObject initReq = buildInitializeRequest();
     JSONObject initResp = postStreamable(server, initReq, sessionId, true);
@@ -123,11 +186,13 @@ final class McpClient {
       postStreamable(server, initializedNote, sessionId, false);
     } catch (Exception ignored) {
     }
+    saveCachedSession(server, sessionId.get());
 
     if (callToolName != null && carrier != null) {
       JSONObject callReq = buildCallToolRequest(callToolName, carrier.arguments);
       JSONObject callResp = postStreamable(server, callReq, sessionId, true);
       checkRpcError(callResp, "tools/call");
+      saveCachedSession(server, sessionId.get());
       carrier.resultOut.set(extractToolResultText(callResp.optJSONObject("result")));
       return null;
     }
@@ -135,6 +200,7 @@ final class McpClient {
     JSONObject listReq = buildListToolsRequest();
     JSONObject listResp = postStreamable(server, listReq, sessionId, true);
     checkRpcError(listResp, "tools/list");
+    saveCachedSession(server, sessionId.get());
     return parseTools(listResp.optJSONObject("result"));
   }
 
@@ -144,8 +210,7 @@ final class McpClient {
       AtomicReference<String> sessionId,
       boolean expectResponse)
       throws Exception {
-    HttpURLConnection conn =
-        (HttpURLConnection) new URL(server.url.trim()).openConnection();
+    HttpURLConnection conn = DirectNet.openConnection(server.url.trim());
     try {
       conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
       conn.setReadTimeout(READ_TIMEOUT_MS);
@@ -197,8 +262,7 @@ final class McpClient {
   private static List<McpTool> executeOverSse(
       VoiceAssistantConfig.McpServerConfig server, String callToolName, ToolCallCarrier carrier)
       throws Exception {
-    final HttpURLConnection sseConn =
-        (HttpURLConnection) new URL(server.url.trim()).openConnection();
+    final HttpURLConnection sseConn = DirectNet.openConnection(server.url.trim());
     sseConn.setConnectTimeout(CONNECT_TIMEOUT_MS);
     sseConn.setReadTimeout(READ_TIMEOUT_MS);
     sseConn.setRequestMethod("GET");
@@ -338,7 +402,7 @@ final class McpClient {
   private static String postJsonOnly(
       VoiceAssistantConfig.McpServerConfig server, String postUrl, JSONObject payload)
       throws Exception {
-    HttpURLConnection conn = (HttpURLConnection) new URL(postUrl).openConnection();
+    HttpURLConnection conn = DirectNet.openConnection(postUrl);
     try {
       conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
       conn.setReadTimeout(READ_TIMEOUT_MS);

@@ -7,12 +7,18 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.location.Location;
+import android.location.LocationListener;
 import android.location.LocationManager;
 import android.media.AudioManager;
 import android.net.Uri;
 import android.os.BatteryManager;
+import android.os.Bundle;
+import android.os.Looper;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.json.JSONArray;
@@ -635,23 +641,96 @@ final class LocalAgentTools {
       int pct = scale > 0 ? (level * 100 / scale) : -1;
       root.put("battery_percent", pct);
     }
-    ProxyGuard.Status net = ProxyGuard.check(c);
-    root.put("network_connected", net.baseNetwork);
-    root.put("proxy_ready", net.proxyRunning());
+    root.put("network_connected", ProxyGuard.baseNetwork(c));
     JSONObject loc = readLastLocationJson(c);
     if (loc != null) root.put("location", loc);
     return root;
+  }
+
+  private static final long MAX_LOCATION_AGE_SEC = 180L;
+  private static final long FRESH_FIX_TIMEOUT_MS = 3500L;
+  private static volatile Location prewarmedLocation = null;
+  private static volatile long prewarmStartedAtMs = 0L;
+
+  /**
+   * Asynchronously refreshes a fresh GPS/Network fix when voice capture starts, so that by the
+   * time the user finishes speaking and the LLM invokes get_device_status, a fresh coordinate is
+   * already cached (0ms wait instead of 3.5s).
+   */
+  static void prewarmLocationAsync(final Context c) {
+    if (c == null) return;
+    long now = System.currentTimeMillis();
+    Location prev = prewarmedLocation;
+    if (prev != null && (now - prev.getTime()) / 1000L <= 60L) return;
+    if (now - prewarmStartedAtMs < 5000L) return;
+    prewarmStartedAtMs = now;
+    Thread t =
+        new Thread(
+            () -> {
+              try {
+                if (c.checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)
+                    != PackageManager.PERMISSION_GRANTED) return;
+                LocationManager lm =
+                    (LocationManager) c.getSystemService(Context.LOCATION_SERVICE);
+                if (lm == null) return;
+                boolean gps = false;
+                boolean net = false;
+                try {
+                  gps = lm.isProviderEnabled(LocationManager.GPS_PROVIDER);
+                } catch (Throwable ignored) {
+                }
+                try {
+                  net = lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER);
+                } catch (Throwable ignored) {
+                }
+                if (!gps && !net) return;
+                Location fresh = requestFreshLocation(lm, gps, net);
+                if (fresh != null) {
+                  prewarmedLocation = fresh;
+                }
+              } catch (Throwable ignored) {
+              }
+            },
+            "loc-prewarm");
+    t.setDaemon(true);
+    t.start();
   }
 
   private static JSONObject readLastLocationJson(Context c) {
     try {
       if (c.checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)
           != PackageManager.PERMISSION_GRANTED) {
-        return null;
+        return new JSONObject()
+            .put("available", false)
+            .put("weak_signal", true)
+            .put("reason", "未授予手机定位权限");
       }
       LocationManager lm = (LocationManager) c.getSystemService(Context.LOCATION_SERVICE);
-      if (lm == null) return null;
-      Location best = null;
+      if (lm == null) {
+        return new JSONObject()
+            .put("available", false)
+            .put("weak_signal", true)
+            .put("reason", "定位服务不可用");
+      }
+      boolean gpsEnabled = false;
+      boolean netEnabled = false;
+      try {
+        gpsEnabled = lm.isProviderEnabled(LocationManager.GPS_PROVIDER);
+      } catch (Throwable ignored) {
+      }
+      try {
+        netEnabled = lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER);
+      } catch (Throwable ignored) {
+      }
+      if (!gpsEnabled && !netEnabled) {
+        return new JSONObject()
+            .put("available", false)
+            .put("weak_signal", true)
+            .put("reason", "系统定位开关未开启");
+      }
+
+      long now = System.currentTimeMillis();
+      Location bestCached = prewarmedLocation;
       for (String provider :
           new String[] {
             LocationManager.GPS_PROVIDER,
@@ -660,22 +739,112 @@ final class LocalAgentTools {
           }) {
         try {
           Location cand = lm.getLastKnownLocation(provider);
-          if (cand != null && (best == null || cand.getTime() > best.getTime())) {
-            best = cand;
+          if (cand != null && (bestCached == null || cand.getTime() > bestCached.getTime())) {
+            bestCached = cand;
           }
         } catch (Throwable ignored) {
         }
       }
-      if (best == null) return null;
+
+      long cachedAgeSec =
+          bestCached == null ? Long.MAX_VALUE : Math.max(0L, (now - bestCached.getTime()) / 1000L);
+      Location chosen = null;
+      if (bestCached != null && cachedAgeSec <= MAX_LOCATION_AGE_SEC) {
+        chosen = bestCached;
+      } else {
+        chosen = requestFreshLocation(lm, gpsEnabled, netEnabled);
+        if (chosen != null) prewarmedLocation = chosen;
+      }
+
+      if (chosen == null) {
+        long staleMin = bestCached == null ? -1L : Math.max(1L, cachedAgeSec / 60L);
+        String msg =
+            staleMin > 0
+                ? ("当前定位信号弱，无法获取实时GPS位置（上次缓存已过期约" + staleMin + "分钟，已丢弃）")
+                : "当前定位信号弱，无法获取实时GPS位置";
+        AppLog.write("LOC_WEAK_SIGNAL staleMin=" + staleMin, null);
+        return new JSONObject()
+            .put("available", false)
+            .put("weak_signal", true)
+            .put("reason", msg);
+      }
+
       JSONObject obj = new JSONObject();
-      obj.put("lat", Math.round(best.getLatitude() * 1_000_000.0) / 1_000_000.0);
-      obj.put("lon", Math.round(best.getLongitude() * 1_000_000.0) / 1_000_000.0);
+      obj.put("available", true);
+      obj.put("weak_signal", false);
+      obj.put("provider", chosen.getProvider());
+      obj.put("lat", Math.round(chosen.getLatitude() * 1_000_000.0) / 1_000_000.0);
+      obj.put("lon", Math.round(chosen.getLongitude() * 1_000_000.0) / 1_000_000.0);
       obj.put("amap_location", obj.getDouble("lon") + "," + obj.getDouble("lat"));
-      long ageSec = Math.max(0L, (System.currentTimeMillis() - best.getTime()) / 1000L);
+      obj.put("accuracy_m", Math.round(chosen.getAccuracy()));
+      long ageSec = Math.max(0L, (System.currentTimeMillis() - chosen.getTime()) / 1000L);
       obj.put("age_sec", ageSec);
+      AppLog.write(
+          "LOC_OK provider="
+              + chosen.getProvider()
+              + " ageSec="
+              + ageSec
+              + " acc="
+              + Math.round(chosen.getAccuracy()),
+          null);
       return obj;
-    } catch (Throwable ignored) {
-      return null;
+    } catch (Throwable t) {
+      AppLog.write("LOC_ERR " + t.getMessage(), t);
+      try {
+        return new JSONObject()
+            .put("available", false)
+            .put("weak_signal", true)
+            .put("reason", "获取定位异常");
+      } catch (Throwable ignored) {
+        return null;
+      }
     }
+  }
+
+  private static Location requestFreshLocation(
+      LocationManager lm, boolean gpsEnabled, boolean netEnabled) {
+    final AtomicReference<Location> result = new AtomicReference<>();
+    final CountDownLatch latch = new CountDownLatch(1);
+    final LocationListener listener =
+        new LocationListener() {
+          @Override
+          public void onLocationChanged(Location location) {
+            if (location != null && result.compareAndSet(null, location)) {
+              latch.countDown();
+            }
+          }
+
+          @Override
+          public void onStatusChanged(String provider, int status, Bundle extras) {}
+
+          @Override
+          public void onProviderEnabled(String provider) {}
+
+          @Override
+          public void onProviderDisabled(String provider) {}
+        };
+    try {
+      Looper looper = Looper.getMainLooper();
+      if (gpsEnabled) {
+        try {
+          lm.requestSingleUpdate(LocationManager.GPS_PROVIDER, listener, looper);
+        } catch (Throwable ignored) {
+        }
+      }
+      if (netEnabled) {
+        try {
+          lm.requestSingleUpdate(LocationManager.NETWORK_PROVIDER, listener, looper);
+        } catch (Throwable ignored) {
+        }
+      }
+      latch.await(FRESH_FIX_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+    } catch (Throwable ignored) {
+    } finally {
+      try {
+        lm.removeUpdates(listener);
+      } catch (Throwable ignored) {
+      }
+    }
+    return result.get();
   }
 }
