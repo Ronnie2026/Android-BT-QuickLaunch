@@ -14,7 +14,10 @@
 - `amap_geocode(address, city)`：将中文地址转换为高德经纬度坐标。
 - `amap_regeo(location, coord_type)`：逆地理编码，将经纬度（`gcj02` 或手机 `wgs84`）解析为详细地址与附近 POI。
 - `amap_driving_route(origin, destination, city)`：规划两点驾车路线，返回距离、耗时和过路费。
-- `tesla_vehicle_status()` / `tesla_navigate_stops(stops, wake_if_asleep)`：桥接本机 `tesla-cn-mcp` 服务（`TESLA_MCP_URL`，默认 `http://127.0.0.1:8000/mcp`，可选 `TESLA_DEFAULT_VIN`），按顺序向车机下发 1–10 个导航点（如 咖啡店 → 商场 → 家）；高德 GCJ-02 输入会先转换为 WGS-84 再发送。
+- `tesla_list_vehicles(page)`、`tesla_vehicle_status(vin)`、`tesla_get_location(vin)` 分别查询列表、车辆状态和位置，均不主动唤醒。仅在明确要求时用 `tesla_wake_vehicle` 单独唤醒。通过 `TESLA_MCP_URL` 连接上游，优先采用明确指定的 VIN，其次采用 `TESLA_DEFAULT_VIN`。两者均未提供时，由上游仅在单车配置下自动选择。
+- `tesla_navigate_stops` 一次接收 1–10 站。每站使用 `name`、`location`（经度,纬度）或数值 `lat` 和 `lon`，并标明 `coord_type`（高德默认 gcj02，原始 GPS 用 wgs84）。上游负责转换至 WGS-84 和自动唤醒。可用 `auto_wake=false` 禁止唤醒，兼容旧参数 `wake_if_asleep`。单站走 `tesla_navigate_gps`，order 1 替换、2 前插、3 追加。多站只调用一次 `tesla_navigate_gps_stops`，保持原顺序。
+- 仅 `status=accepted` 且逐站结果无冲突时报告已下发。Android 在本机保存待核准参数，用户核准后说“继续导航”或“继续唤醒”时，客户端用原参数和请求 ID 继续。其他客户端需自行保存原参数和请求 ID，重复请求沿用 `duplicate_of`。超时、结果未知或部分失败时请检查车机，禁止自动重发。先更新桥接服务，再更新 Android。离线测试运行 `python mcpserver/test_tesla_bridge.py`。
+- Windows 本机联调在仓库根目录运行 `./test-tesla-loopback.ps1 -HhPython C:/path/to/hh/Scripts/python.exe`。HH 的独立 Python 环境需安装本目录 requirements.txt，旁边的 python-tesla-fleet-api-cn 项目需有自己的 .venv。脚本使用本地 .tools 编译客户端，通过回环 HTTP 串联两个服务，使用模拟车辆、内存核准记录和临时数据库，不读取生产凭据。
 - `get_current_time()`：获取当前北京时间（用于计算相对日程时间）。
 - `send_bark(title, body, group)`：立即向手机发送 Bark 推送通知。
 - `create_reminder(title, trigger_time, delay_minutes, body, repeat)`：创建云端定时提醒（`none`/`daily`/`weekly`），到点自动 Bark 推送。

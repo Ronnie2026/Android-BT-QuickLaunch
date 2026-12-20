@@ -13,6 +13,11 @@ import org.json.JSONObject;
 
 public final class VoiceAssistantChecks {
   public static void main(String[] args) throws Exception {
+    if (args.length == 1 && "tesla".equals(args[0])) {
+      testMcpStreamableHttpRoundTrip();
+      System.out.println("PASS offline Tesla MCP transport");
+      return;
+    }
     testConfigAndHeaders();
     testLocalToolsSchema();
     testDefaultSlotsMatching();
@@ -85,6 +90,7 @@ public final class VoiceAssistantChecks {
   private static void testMcpStreamableHttpRoundTrip() throws Exception {
     HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
     int port = server.getAddress().getPort();
+    java.util.concurrent.atomic.AtomicInteger writes = new java.util.concurrent.atomic.AtomicInteger();
     server.createContext(
         "/mcp",
         exchange -> {
@@ -125,6 +131,18 @@ public final class VoiceAssistantChecks {
                                           new JSONObject()
                                               .put("city", new JSONObject().put("type", "string")))));
               resp.put("result", new JSONObject().put("tools", list));
+            } else if ("tools/call".equals(method)
+                && McpClient.isVehicleCommand(req.getJSONObject("params").getString("name"))) {
+              int count = writes.incrementAndGet();
+              if (count >= 3) {
+                exchange.sendResponseHeaders(503, -1);
+                exchange.close();
+                return;
+              }
+              resp.put("result", new JSONObject()
+                  .put("isError", count == 2)
+                  .put("structuredContent", new JSONObject().put("status", "pending"))
+                  .put("content", new JSONArray().put(new JSONObject().put("text", "accepted"))));
             } else if ("tools/call".equals(method)) {
               String city = req.getJSONObject("params").getJSONObject("arguments").optString("city");
               JSONArray content =
@@ -154,6 +172,19 @@ public final class VoiceAssistantChecks {
 
       String res = McpClient.callTool(srv, "get_weather", new JSONObject().put("city", "上海"));
       check("上海 晴 22°C".equals(res), "tools/call returned expected weather text: " + res);
+      String tool = "tesla_navigate_stops";
+      srv.transport = VoiceAssistantConfig.TRANSPORT_AUTO;
+      String pending = McpClient.callTool(srv, tool, new JSONObject());
+      check("pending".equals(new JSONObject(pending).getString("status")), "structured status");
+      String error = McpClient.callTool(srv, "tesla_wake_vehicle", new JSONObject());
+      check("[工具错误]".equals(error), "isError wins over structured and text content");
+      boolean failed = false;
+      try {
+        McpClient.callTool(srv, tool, new JSONObject());
+      } catch (Exception expected) {
+        failed = true;
+      }
+      check(failed && writes.get() == 3, "no session retry or automatic transport fallback");
     } finally {
       server.stop(0);
     }

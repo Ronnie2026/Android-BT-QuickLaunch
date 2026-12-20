@@ -32,7 +32,7 @@
 | `ArkAgentClient`／`McpClient`／`LocalAgentTools` | 火山方舟豆包推理 Agent 循环（多工具并发执行、工具预热）、Streamable HTTP（`Mcp-Session-Id` 会话复用）与 HTTP+SSE MCP 客户端，以及本机快捷控制与实时 GPS 工具 |
 | `VoiceAssistantConfig`／`VoiceOverlayPanel`／`VoiceAssistantSettingsUi`／`SiriTonePlayer` | 语音助手与 MCP 配置模型、Siri 边缘流光跑马灯与状态卡片、iPhone 风格双音提示音及设置管理界面 |
 | `LocalMemoryCache` | 云端收藏地点库与记忆的手机端缓存（SharedPreferences + 时间戳 + SHA-256 哈希），每 30 分钟或执行 `save_*`／`delete_*` 工具后通过基于哈希的 `/api/memories/sync` 接口刷新；注入豆包系统提示词，数据变化时同步清空 MCP 工具列表缓存 |
-| `mcpserver/` | 云端统一 MCP 服务（Python `mcp` 2.x + `uvicorn` + SQLite）：收藏地点库（GCJ-02 + WGS-84）、记忆、高德工具、Bark 提醒、桥接本机 `tesla-cn-mcp` 的特斯拉多途径点导航、工具级启停开关、调用日志，以及适配手机的 Web 控制台 |
+| `mcpserver/` | 云端统一 MCP 服务（Python `mcp` 2.x + `uvicorn` + SQLite）：收藏地点库（GCJ-02 + WGS-84）、记忆、高德工具、Bark 提醒、通过 `tesla-cn-mcp` 查询车辆、单独唤醒及单站/多站 GPS 导航（上游负责坐标转换及自动唤醒）、工具级启停开关、调用日志，以及适配手机的 Web 控制台 |
 | `DeviceConfig` | 设备专属常量（键盘 MAC 地址与名称） |
 
 `phone-config/92-btquicklaunch.sh` 是 Magisk `service.d` 脚本，开机恢复默认桌面、电池白名单和无障碍服务。

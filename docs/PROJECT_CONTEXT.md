@@ -2,7 +2,7 @@
 
 [简体中文](PROJECT_CONTEXT.zh-CN.md)
 
-Implementation baseline: v1.8.9. This document describes the current codebase, not a promise about future third-party app versions.
+Implementation baseline: v1.9.0. This document describes the current codebase, not a promise about future third-party app versions.
 
 ## Purpose and operating environment
 
@@ -22,7 +22,7 @@ Package: `com.benbenyu.btquicklaunch`. Device-specific keyboard configuration li
 
 The integrated third-party voice-entry targets are GPT, Doubao and Gemini. Grok (`ai.x.grok`) and Grok Bot (`ai.x.grok.bot`) defaults have been removed, and neither has an automatic voice-entry adapter. Installing an app or including it in the proxy list does not add such an adapter.
 
-Separately from third-party app voice entry, the built-in Kotlin `VoiceAssistantService` provides on-demand 16 kHz PCM capture (no idle mic or offline `sherpa-onnx` models), direct non-VPN networking (`DirectNet`), Volcengine Seed-ASR 2.0 WebSocket & Seed-TTS 2.0 streaming PCM (`AudioTrack`) playback (with OpenAI-compatible and Android TTS fallbacks), deterministic local commands & fresh GPS lookup (`LocalAgentTools`), Volcano Engine Ark (Doubao) Function Calling (`ArkAgentClient`), phone-side places/memory caching (`LocalMemoryCache`), and remote MCP tool execution (`McpClient` + companion `mcpserver/server.py` with 18 tools and a mobile web console).
+Separately from third-party app voice entry, the built-in Kotlin `VoiceAssistantService` provides on-demand 16 kHz PCM capture (no idle mic or offline `sherpa-onnx` models), direct non-VPN networking (`DirectNet`), Volcengine Seed-ASR 2.0 WebSocket & Seed-TTS 2.0 streaming PCM (`AudioTrack`) playback (with OpenAI-compatible and Android TTS fallbacks), deterministic local commands & fresh GPS lookup (`LocalAgentTools`), Volcano Engine Ark (Doubao) Function Calling (`ArkAgentClient`), phone-side places/memory caching (`LocalMemoryCache`), and remote MCP tool execution (`McpClient` + companion `mcpserver/server.py` with 21 tools and a mobile web console).
 
 ## What “button recognition” means here
 

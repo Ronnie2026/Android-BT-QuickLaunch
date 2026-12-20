@@ -87,7 +87,7 @@ final class ArkAgentClient {
     void onToolCall(String toolDisplayName);
   }
 
-  private static final class RemoteToolBinding {
+  static final class RemoteToolBinding {
     final VoiceAssistantConfig.McpServerConfig server;
     final String originalToolName;
 
@@ -121,6 +121,7 @@ final class ArkAgentClient {
       try {
         List<McpClient.McpTool> mcpTools = getCachedOrFetchTools(srv);
         for (McpClient.McpTool mt : mcpTools) {
+          if (mt.name.startsWith("tesla_navigate_") && !McpClient.isVehicleCommand(mt.name)) continue;
           String safeName = sanitizeToolName(mt.name, serverIdx, remoteTools);
           remoteTools.put(safeName, new RemoteToolBinding(srv, mt.name));
 
@@ -131,6 +132,14 @@ final class ArkAgentClient {
           JSONObject schema = mt.inputSchema;
           if (schema == null || !schema.has("type")) {
             schema = new JSONObject().put("type", "object").put("properties", new JSONObject());
+          }
+          if (McpClient.isVehicleCommand(mt.name)) {
+            schema = new JSONObject(schema.toString());
+            JSONObject properties = schema.getJSONObject("properties");
+            properties.remove("request_id");
+            properties.put("resume", new JSONObject().put("type", "boolean")
+                .put("description", "仅在用户明确要求核准后继续原请求时为true，忽略其他参数"));
+            schema.remove("required");
           }
           fn.put("parameters", schema);
 
@@ -221,6 +230,22 @@ final class ArkAgentClient {
 
       final int curRound = round;
       final int tcCount = toolCalls.length();
+      // Vehicle writes are terminal. Never run alongside another tool or let the model retry.
+      for (int i = 0; i < tcCount; i++) {
+        JSONObject fn = toolCalls.getJSONObject(i).optJSONObject("function");
+        if (fn == null) continue;
+        RemoteToolBinding binding = remoteTools.get(fn.optString("name"));
+        if (binding == null || !McpClient.isVehicleCommand(binding.originalToolName)) continue;
+        if (tcCount != 1) return "车辆指令不能与其他操作同时执行，本次未下发。";
+        if (listener != null) listener.onToolCall("车机指令");
+        String answer = vehicleCommand(c.getSharedPreferences("tesla_approvals", Context.MODE_PRIVATE), binding, fn);
+        synchronized (RECENT_HISTORY) {
+          lastTurnAtMs = System.currentTimeMillis();
+          RECENT_HISTORY.add(new String[] {userText, answer});
+          while (RECENT_HISTORY.size() > MAX_HISTORY_PAIRS) RECENT_HISTORY.remove(0);
+        }
+        return answer;
+      }
       final JSONObject[] toolMsgs = new JSONObject[tcCount];
       if (tcCount == 1) {
         toolMsgs[0] =
@@ -265,6 +290,46 @@ final class ArkAgentClient {
     return "工具调用轮次已达上限，请简化指令后再试。";
   }
 
+  static synchronized String vehicleCommand(SharedPreferences pending, RemoteToolBinding binding, JSONObject fn) {
+    String name = binding.originalToolName;
+    String key = java.util.UUID.nameUUIDFromBytes(
+        (binding.server.id + "|" + binding.server.url + "|" + name)
+            .getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString();
+    String uncertain = "无法确认指令是否送达，请检查车机，避免重复下发。";
+    try {
+      JSONObject args = new JSONObject(fn.getString("arguments"));
+      String saved = pending.getString(key, "");
+      if (args.optBoolean("resume", false)) {
+        if (saved.isEmpty()) return "没有待继续的车辆请求。";
+        args = new JSONObject(saved);
+      } else {
+        if (!saved.isEmpty()) return "已有待核准请求，请先核实原请求，确认后说继续导航或继续唤醒。";
+        args.remove("resume");
+        args.put("request_id", java.util.UUID.randomUUID().toString());
+        if ("tesla_navigate_stops".equals(name) && args.optJSONArray("stops") == null)
+          return "请先确认导航目的地。";
+      }
+      // Consume before sending. A timeout or crash must never leave a replayable request.
+      if (!saved.isEmpty() && !pending.edit().remove(key).commit()) return "无法继续原请求。";
+      JSONObject result = new JSONObject(McpClient.callTool(binding.server, name, args));
+      String status = result.optString("status");
+      if ("pending".equals(status) || "approved".equals(status)) {
+        args.put("request_id", result.optString("duplicate_of", result.getString("request_id")));
+        if (result.has("vin")) args.put("vin", result.getString("vin"));
+        if (!pending.edit().putString(key, args.toString()).commit())
+          return "请求尚未执行，无法保存核准信息。";
+      } else if ("accepted".equals(status)) {
+        if (!result.optBoolean("ok", false)) return uncertain;
+        carNavDispatched = "tesla_navigate_stops".equals(name);
+      } else if (!"unknown".equals(status) && !"expired".equals(status) && !"rejected".equals(status)) {
+        return uncertain;
+      }
+      return result.optString("reply", uncertain);
+    } catch (Exception ignored) {
+      return uncertain;
+    }
+  }
+
   private static JSONObject executeSingleToolCall(
       Context c,
       SharedPreferences p,
@@ -306,11 +371,6 @@ final class ArkAgentClient {
                 + " ms="
                 + (System.currentTimeMillis() - mcpStart),
             null);
-        if ("tesla_navigate_stops".equals(binding.originalToolName)
-            && result != null
-            && result.contains("\"ok\": true")) {
-          carNavDispatched = true;
-        }
         if ("amap_poi_search".equals(binding.originalToolName) && result != null) {
           synchronized (turnPoiNotes) {
             appendPoiCandidateSummary(turnPoiNotes, args.optString("keywords", ""), result);

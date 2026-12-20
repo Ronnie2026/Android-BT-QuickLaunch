@@ -2,7 +2,11 @@
 
 [English (default)](STATUS.md)
 
-版本 1.8.9，包名 `com.benbenyu.btquicklaunch`。目标设备：一加 7T（Android 11、Magisk）。
+版本 1.9.0，包名 `com.benbenyu.btquicklaunch`。目标设备：一加 7T（Android 11、Magisk）。
+
+## v1.9.0 Tesla MCP 对接
+
+Android 按命令状态和逐站结果播报，单独执行车辆指令，等待核准时保留原请求。桥接服务负责单站和多站分流。已通过本机 HTTP 验证 Android 客户端代码、HH 桥接和上游 Tesla MCP 服务的通信。车辆接口、Android 偏好存储和上游磁盘存储使用模拟实现，实车验证通过手机上的 APK 客户端发出一次三站请求，自动唤醒后车辆仍离线，三站均未发送。尚未验证车机显示。
 
 ## v1.8.9 更新说明
 - **顶部状态栏自适应单行与桌面 UI 修复（`MainActivity`、`MemoryIndicator`、`VoiceOverlayPanel`、`HomeApplication`）**：移除竖屏固定两行拆分，新增 `AdaptiveStatusBar`（以单行自然宽度测量，超出可用宽度时以右上角为锚点等比缩放并同步保持点击热区，横竖屏均单行不换行）；为 `MemoryIndicator` 与 `vpnRegionBadge` 强制 `singleLine`；移除 `VoiceOverlayPanel` 中冗余的「退出关闭」与「继续对话」按钮（点击空白处即退出）；移除 `HomeApplication.onCreate()` 中遗留的无标记迁移循环，修复 2 号位（`com.tencent.qqmusic`）冷启动被覆盖回豆包的问题。

@@ -616,7 +616,7 @@ def _tesla_rpc(payload: dict, session_id: str | None = None) -> tuple[dict, str 
         headers=headers,
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=25) as resp:
+    with urllib.request.urlopen(req, timeout=60) as resp:
         new_sid = resp.headers.get("Mcp-Session-Id") or session_id
         raw = resp.read().decode("utf-8").strip()
         if not raw:
@@ -628,14 +628,14 @@ def _tesla_rpc(payload: dict, session_id: str | None = None) -> tuple[dict, str 
                     chunk = line[5:].strip()
                     if chunk and chunk.startswith("{"):
                         obj = json.loads(chunk)
-                        if "id" in obj:
+                        if obj.get("id") == payload.get("id") and "id" in obj:
                             return obj, new_sid
             return {}, new_sid
         return json.loads(raw), new_sid
 
 
 def call_tesla_mcp(tool_name: str, arguments: dict) -> dict:
-    _, sid = _tesla_rpc(
+    init, sid = _tesla_rpc(
         {
             "jsonrpc": "2.0",
             "id": 1,
@@ -647,117 +647,167 @@ def call_tesla_mcp(tool_name: str, arguments: dict) -> dict:
             },
         }
     )
-    try:
-        _tesla_rpc({"jsonrpc": "2.0", "method": "notifications/initialized"}, sid)
-    except Exception:
-        pass
+    if "error" in init or not init.get("result"):
+        raise RuntimeError("Tesla MCP 初始化失败")
+    _tesla_rpc({"jsonrpc": "2.0", "method": "notifications/initialized"}, sid)
     resp, _ = _tesla_rpc(
         {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": tool_name, "arguments": arguments}},
         sid,
     )
-    if "error" in resp:
-        raise RuntimeError(f"Tesla MCP 错误: {resp['error']}")
     res = resp.get("result") or {}
-    if res.get("isError"):
-        raise RuntimeError(f"Tesla MCP 执行失败: {res}")
-    sc = res.get("structuredContent")
-    if isinstance(sc, dict):
-        return sc
-    content = res.get("content") or []
-    for item in content:
-        if isinstance(item, dict) and item.get("type") == "text":
-            txt = (item.get("text") or "").strip()
-            if txt.startswith("{"):
-                return json.loads(txt)
-            return {"text": txt}
-    return res
+    if resp.get("id") != 2 or "error" in resp or res.get("isError"):
+        raise RuntimeError("Tesla MCP 调用失败")
+    data = res.get("structuredContent")
+    if isinstance(data, dict):
+        return data
+    for item in res.get("content") or []:
+        if item.get("type") == "text":
+            data = json.loads(item["text"])
+            if isinstance(data, dict):
+                return data
+    raise ValueError("Tesla MCP 返回格式异常")
 
 
-def _pick_tesla_vehicle(vlist: list) -> dict:
-    if TESLA_DEFAULT_VIN:
-        for v in vlist:
-            if v.get("vin") == TESLA_DEFAULT_VIN:
-                return v
-    return vlist[0]
+def _tesla_query(tool, **args):
+    try:
+        return json.dumps(call_tesla_mcp(tool, args), ensure_ascii=False)
+    except Exception:
+        return json.dumps({"ok": False, "message": "查询失败，请检查车辆选择及权限。"}, ensure_ascii=False)
 
 
 @mcp.tool()
-def tesla_vehicle_status() -> str:
-    """查询特斯拉车辆列表、当前在线/休眠状态与电量。"""
-    vehicles = call_tesla_mcp("tesla_list_vehicles", {})
-    vlist = vehicles.get("response") or vehicles.get("vehicles") or []
-    if not vlist:
-        return json.dumps({"ok": False, "message": "未找到绑定的特斯拉车辆"}, ensure_ascii=False)
-    target = _pick_tesla_vehicle(vlist)
-    vin = target.get("vin")
-    state = target.get("state")
-    if state in ("asleep", "offline"):
-        return json.dumps({"ok": True, "vin": vin, "state": state, "vehicle": target}, ensure_ascii=False)
-    detail = call_tesla_mcp("tesla_get_vehicle_state", {"vin": vin})
-    return json.dumps({"ok": True, "vin": vin, "state": state, "detail": detail}, ensure_ascii=False)
+def tesla_list_vehicles(page: int = 1) -> str:
+    """列出可用车辆和在线状态，不唤醒。多车先请用户确定目标，按 next_page 翻页。"""
+    return _tesla_query("tesla_list_vehicles", page=page)
 
 
 @mcp.tool()
-def tesla_navigate_stops(stops: list[dict], wake_if_asleep: bool = True) -> str:
-    """将 1~10 个导航点（支持多途径点，如：咖啡店 -> 商场 -> 家）按顺序下发到特斯拉车机。每个 stop 需包含 name（地点名称）和 location（高德 'lon,lat'）或 lat/lon，默认 coord_type='gcj02'，自动转换为标准 WGS-84 GPS 坐标发送。"""
-    if not stops:
-        raise ValueError("stops 不能为空，至少需要 1 个导航点")
-    vehicles = call_tesla_mcp("tesla_list_vehicles", {})
-    vlist = vehicles.get("response") or vehicles.get("vehicles") or []
-    if not vlist:
-        raise RuntimeError("未找到绑定的特斯拉车辆")
-    target = _pick_tesla_vehicle(vlist)
-    vin = target.get("vin")
-    if target.get("state") in ("asleep", "offline") and wake_if_asleep:
-        try:
-            call_tesla_mcp("tesla_wake_vehicle", {"vin": vin, "wait_seconds": 15})
-            for _ in range(3):
-                time.sleep(2)
-                chk = call_tesla_mcp("tesla_list_vehicles", {})
-                chk_list = chk.get("response") or chk.get("vehicles") or []
-                if chk_list and _pick_tesla_vehicle(chk_list).get("state") == "online":
-                    break
-        except Exception:
-            pass
+def tesla_vehicle_status(vin: str = "") -> str:
+    """查询电量、空调和车锁，数据可能缓存，不主动唤醒。"""
+    return _tesla_query("tesla_get_vehicle_state", vin=vin or TESLA_DEFAULT_VIN or None)
 
-    norm_stops = []
-    preview = []
-    for s in stops[:10]:
-        name = str(s.get("name") or s.get("destination") or "目的地").strip()
-        ctype = str(s.get("coord_type") or "gcj02").strip().lower()
-        loc = str(s.get("location") or "").strip()
-        lat = s.get("lat")
-        lon = s.get("lon")
-        if loc and "," in loc and (lat is None or lon is None):
-            parts = loc.split(",")
-            lon, lat = float(parts[0]), float(parts[1])
-        if lat is None or lon is None:
-            raise ValueError(f"导航点 '{name}' 缺少经纬度坐标")
-        lat_f, lon_f = float(lat), float(lon)
-        if ctype == "wgs84":
-            w_lon, w_lat = round(lon_f, 6), round(lat_f, 6)
-            g_lon, g_lat = wgs84_to_gcj02(w_lon, w_lat)
+
+@mcp.tool()
+def tesla_get_location(vin: str = "") -> str:
+    """仅在用户要求时查询车辆位置，不主动唤醒。"""
+    return _tesla_query("tesla_get_location", vin=vin or TESLA_DEFAULT_VIN or None)
+
+
+_TESLA_REASONS = {
+    "vehicle_offline_after_wake": "车辆暂时没有唤醒成功，导航尚未下发，请检查车辆网络。",
+    "vehicle_offline": "车辆目前离线，请检查车辆状态。",
+    "virtual_key_not_paired": "车辆未能验证虚拟钥匙，请检查钥匙配对及授权。",
+    "command_rejected": "车辆拒绝了指令。",
+    "delivery_unknown": "无法确认指令是否送达，请检查车机，避免重复下发。",
+}
+
+
+def _tesla_command(tool, vin, request_id, **args):
+    rid = request_id or uuid.uuid4().hex
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{16,128}", rid):
+        raise ValueError("请求编号格式错误")
+    args.update(vin=vin or TESLA_DEFAULT_VIN or None, request_id=rid)
+    try:
+        result = call_tesla_mcp(tool, args)
+        if result.get("status") == "approved" and not result.get("duplicate_of"):
+            result = call_tesla_mcp(tool, args)
+        if not isinstance(result, dict):
+            raise ValueError("车辆指令返回格式异常")
+    except Exception:
+        result = {"status": "unknown"}
+
+    nav = tool != "tesla_wake_vehicle"
+    replies = {
+        "accepted": "导航已下发到车机。" if nav else "已发送唤醒请求，车辆是否上线请查询状态。",
+        "pending": "请等待人工核准，核准后说继续导航。" if nav else "请等待人工核准，核准后说继续唤醒。",
+        "approved": "已核准，尚未确认执行。",
+        "expired": "请求已过期，需要重新发起。",
+        "rejected": "指令未获接受。",
+        "unknown": _TESLA_REASONS["delivery_unknown"],
+    }
+    status = result.get("status")
+    if not isinstance(status, str) or status not in replies:
+        status = "unknown"
+    reason = result.get("reason")
+    if reason == "delivery_unknown" or (status == "accepted" and str(reason) in _TESLA_REASONS):
+        status = "unknown"
+    rows = result.get("stops")
+    summary = []
+    if isinstance(rows, list):
+        for index, row in enumerate(rows, 1):
+            state = row.get("status") if isinstance(row, dict) else None
+            label = {"accepted": "已下发", "rejected": "被拒绝", "skipped": "未发送"}.get(str(state), "结果未知")
+            summary.append(f"第{index}站{label}")
+    if status == "accepted" and rows is not None and (
+        not isinstance(rows, list) or len(rows) != len(args.get("stops", [None]))
+        or any(not isinstance(row, dict) or row.get("status") != "accepted" for row in rows)
+    ):
+        status = "unknown"
+    reply = replies[status]
+    if status == "unknown" and reason in ("vehicle_offline", "virtual_key_not_paired"):
+        reply = _TESLA_REASONS[reason] + reply
+    if status == "rejected":
+        reply = _TESLA_REASONS.get(str(reason), reply)
+        if reason == "vehicle_offline_after_wake" and not nav:
+            reply = "车辆唤醒后仍未上线，请检查车辆网络。"
+    if summary and status in ("unknown", "rejected"):
+        reply = "，".join(summary) + "。" + reply
+    out = {k: result[k] for k in ("vehicle_state", "reason", "stops", "duplicate_of") if k in result}
+    # Only expose locally formatted messages to clients. Upstream text is untrusted.
+    if result.get("message"):
+        out["message"] = reply
+    if status in ("pending", "approved") and args["vin"]:
+        out["vin"] = args["vin"]
+    out.update(status=status, ok=status == "accepted", reply=reply,
+               request_id=result.get("duplicate_of") or result.get("request_id") or rid)
+    return json.dumps(out, ensure_ascii=False)
+
+
+@mcp.tool()
+def tesla_wake_vehicle(vin: str = "", request_id: str = "") -> str:
+    """仅在明确要求单独唤醒时调用。导航已自动唤醒。"""
+    return _tesla_command("tesla_wake_vehicle", vin, request_id)
+
+
+def _tesla_points(stops, order):
+    if not 1 <= len(stops) <= 10 or order not in (1, 2, 3) or (len(stops) > 1 and order != 1):
+        raise ValueError("站数或导航顺序参数错误")
+    points = []
+    for stop in stops:
+        coord = stop.get("coord_type", "gcj02")
+        if coord not in ("gcj02", "wgs84"):
+            raise ValueError("请确认坐标来源")
+        if "location" in stop:
+            if "lat" in stop or "lon" in stop or not isinstance(stop["location"], str):
+                raise ValueError("坐标格式冲突")
+            try:
+                lon, lat = map(float, stop["location"].split(","))
+            except ValueError:
+                raise ValueError("请按经度、纬度填写坐标") from None
         else:
-            g_lon, g_lat = round(lon_f, 6), round(lat_f, 6)
-            w_lon, w_lat = gcj02_to_wgs84(g_lon, g_lat)
-        norm_stops.append({"name": name, "lat": w_lat, "lon": w_lon, "coord_type": "wgs84"})
-        preview.append({"name": name, "gcj02": f"{g_lat},{g_lon}", "wgs84": f"{w_lat},{w_lon}"})
+            lat, lon = stop.get("lat"), stop.get("lon")
+        if type(lat) not in (int, float) or type(lon) not in (int, float) or not (
+            -90 <= lat <= 90 and -180 <= lon <= 180
+        ):
+            raise ValueError("经纬度无效")
+        points.append(dict(name=str(stop.get("name") or "目的地"), lat=lat, lon=lon, coord_type=coord))
+    return points
 
-    req_id = f"btql-{uuid.uuid4().hex[:12]}"
-    res = call_tesla_mcp(
-        "tesla_navigate_gps_stops",
-        {
-            "vin": vin,
-            "stops": norm_stops,
-            "request_id": req_id,
-            "coord_type": "wgs84",
-            "target_coord": "wgs84",
-        },
-    )
-    return json.dumps(
-        {"ok": True, "vin": vin, "stops_count": len(norm_stops), "stops": preview, "tesla_result": res},
-        ensure_ascii=False,
-    )
+
+@mcp.tool()
+def tesla_navigate_stops(stops: list[dict], wake_if_asleep: bool = True, vin: str = "",
+                         order: int = 1, request_id: str = "", auto_wake: bool | None = None) -> str:
+    """确认导航后一次传入1至10站，每站 name、location(经度,纬度)或数值 lat 和 lon、coord_type(高德 gcj02，GPS wgs84)。单站 order 默认1替换，明确前插2或追加3。禁止自动重发。"""
+    try:
+        points = _tesla_points(stops, order)
+    except ValueError as error:
+        return json.dumps({"ok": False, "status": "rejected", "reason": "invalid_arguments",
+                           "reply": f"{error}，导航未下发。"}, ensure_ascii=False)
+    opts = dict(target_coord="wgs84", auto_wake=wake_if_asleep if auto_wake is None else auto_wake)
+    if len(points) == 1:
+        return _tesla_command("tesla_navigate_gps", vin, request_id, order=order, **points[0], **opts)
+    return _tesla_command("tesla_navigate_gps_stops", vin, request_id, stops=points,
+                          coord_type=points[0]["coord_type"], **opts)
 
 
 # ---- Amap (Gaode) Tools ----

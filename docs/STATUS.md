@@ -2,7 +2,11 @@
 
 [简体中文](STATUS.zh-CN.md)
 
-Version 1.8.9, package `com.benbenyu.btquicklaunch`. Target device: OnePlus 7T (Android 11, Magisk).
+Version 1.9.0, package `com.benbenyu.btquicklaunch`. Target device: OnePlus 7T (Android 11, Magisk).
+
+## v1.9.0 Tesla MCP integration
+
+Android reports command and stop outcomes, isolates vehicle writes and retains pending requests for approval. The bridge selects single or multi-stop GPS tools. Loopback HTTP tests connected Android client code, the HH bridge and the upstream Tesla MCP service. Vehicle APIs, Android preferences and upstream disk storage were simulated. A live three-stop request from the installed APK client reached the bridge. The vehicle remained offline after automatic wake and all stops were skipped. In-car display remains unverified.
 
 ## v1.8.9 update
 - **Adaptive single-row status bar & desktop UI fixes (`MainActivity`, `MemoryIndicator`, `VoiceOverlayPanel`, `HomeApplication`)**: Replaced the fixed 2-row portrait status bar split with `AdaptiveStatusBar` (measures single-row intrinsic width and scales uniformly around top-right pivot when wider than available space, preserving touch hit-targets across both landscape and portrait); enforced `singleLine` on `MemoryIndicator` and `vpnRegionBadge`; removed redundant "退出关闭" / "继续对话" buttons from `VoiceOverlayPanel` (tapping outside dismisses); removed the legacy unflagged migration loop in `HomeApplication.onCreate()` that overwrote Slot 2 (`com.tencent.qqmusic`) back to Doubao on every cold start.

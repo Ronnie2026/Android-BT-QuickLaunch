@@ -2,7 +2,7 @@
 
 [English (default)](PROJECT_CONTEXT.md)
 
-实现基线：v1.8.9。本文描述当前代码库实现，不承诺未来第三方应用版本始终兼容。
+实现基线：v1.9.0。本文描述当前代码库实现，不承诺未来第三方应用版本始终兼容。
 
 ## 项目目标与运行环境
 
@@ -22,7 +22,7 @@ Android-BT-QuickLaunch 将安卓旧手机改造成专用车载语音终端。通
 
 目前已集成 GPT、豆包和 Gemini 的第三方语音入口。Grok（`ai.x.grok`）与 Grok Bot（`ai.x.grok.bot`）的默认配置已移除，且两者均未适配自动语音入口。安装应用或把应用加入代理列表，不代表自动获得语音适配。
 
-在第三方应用语音入口之外，内置 Kotlin `VoiceAssistantService` 提供按需 16 kHz PCM 采音（待机无常驻麦克风，已移除离线 `sherpa-onnx` 模型）、非 VPN 物理网络直连（`DirectNet`）、火山引擎 Seed-ASR 2.0 WebSocket 与 Seed-TTS 2.0 流式 PCM（`AudioTrack`）边下边播（兼容 OpenAI 接口与系统 TTS 兜底）、确定性本机直达指令与实时 GPS 定位（`LocalAgentTools`）、火山方舟豆包工具调用（`ArkAgentClient`）、手机端收藏地点/记忆缓存（`LocalMemoryCache`），以及远程 MCP 工具调用（`McpClient` 与配套 18 工具的 `mcpserver/server.py` 及 Web 控制台）。
+在第三方应用语音入口之外，内置 Kotlin `VoiceAssistantService` 提供按需 16 kHz PCM 采音（待机无常驻麦克风，已移除离线 `sherpa-onnx` 模型）、非 VPN 物理网络直连（`DirectNet`）、火山引擎 Seed-ASR 2.0 WebSocket 与 Seed-TTS 2.0 流式 PCM（`AudioTrack`）边下边播（兼容 OpenAI 接口与系统 TTS 兜底）、确定性本机直达指令与实时 GPS 定位（`LocalAgentTools`）、火山方舟豆包工具调用（`ArkAgentClient`）、手机端收藏地点/记忆缓存（`LocalMemoryCache`），以及远程 MCP 工具调用（`McpClient` 与配套 21 工具的 `mcpserver/server.py` 及 Web 控制台）。
 
 ## 当前“按钮识别”的准确含义
 

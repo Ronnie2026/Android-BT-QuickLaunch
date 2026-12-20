@@ -107,6 +107,15 @@ final class McpClient {
     }
   }
 
+  static boolean isVehicleCommand(String name) {
+    return "tesla_navigate_stops".equals(name) || "tesla_wake_vehicle".equals(name);
+  }
+
+  private static boolean isCommandRequest(JSONObject payload) {
+    JSONObject params = payload.optJSONObject("params");
+    return params != null && isVehicleCommand(params.optString("name"));
+  }
+
   static String callTool(
       VoiceAssistantConfig.McpServerConfig server, String toolName, JSONObject arguments)
       throws Exception {
@@ -128,7 +137,7 @@ final class McpClient {
       executeOverStreamableHttp(server, toolName, new ToolCallCarrier(arguments, out));
       return out.get();
     } catch (HttpFallbackException fallback) {
-      if (VoiceAssistantConfig.TRANSPORT_AUTO.equals(mode)) {
+      if (!isVehicleCommand(toolName) && VoiceAssistantConfig.TRANSPORT_AUTO.equals(mode)) {
         AtomicReference<String> out = new AtomicReference<>("");
         executeOverSse(server, toolName, new ToolCallCarrier(arguments, out));
         return out.get();
@@ -158,7 +167,7 @@ final class McpClient {
       throws Exception {
     // Fast-path: reuse cached MCP session to avoid 2 extra initialize round-trips per tool call.
     if (callToolName != null && carrier != null) {
-      String cachedSid = getCachedSession(server);
+      String cachedSid = isVehicleCommand(callToolName) ? null : getCachedSession(server);
       if (cachedSid != null) {
         try {
           AtomicReference<String> sidRef = new AtomicReference<>(cachedSid);
@@ -166,7 +175,7 @@ final class McpClient {
           JSONObject callResp = postStreamable(server, callReq, sidRef, true);
           checkRpcError(callResp, "tools/call");
           saveCachedSession(server, sidRef.get());
-          carrier.resultOut.set(extractToolResultText(callResp.optJSONObject("result")));
+          carrier.resultOut.set(extractToolResultText(callResp.optJSONObject("result"), callToolName));
           return null;
         } catch (Exception ignored) {
           clearCachedSession(server);
@@ -193,7 +202,7 @@ final class McpClient {
       JSONObject callResp = postStreamable(server, callReq, sessionId, true);
       checkRpcError(callResp, "tools/call");
       saveCachedSession(server, sessionId.get());
-      carrier.resultOut.set(extractToolResultText(callResp.optJSONObject("result")));
+      carrier.resultOut.set(extractToolResultText(callResp.optJSONObject("result"), callToolName));
       return null;
     }
 
@@ -213,7 +222,11 @@ final class McpClient {
     HttpURLConnection conn = DirectNet.openConnection(server.url.trim());
     try {
       conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
-      conn.setReadTimeout(READ_TIMEOUT_MS);
+      conn.setReadTimeout(isCommandRequest(payload) ? 75000 : READ_TIMEOUT_MS);
+      if (isCommandRequest(payload)) {
+        conn.setInstanceFollowRedirects(false);
+        conn.setFixedLengthStreamingMode(payload.toString().getBytes(StandardCharsets.UTF_8).length);
+      }
       conn.setRequestMethod("POST");
       conn.setDoOutput(true);
       conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
@@ -264,7 +277,7 @@ final class McpClient {
       throws Exception {
     final HttpURLConnection sseConn = DirectNet.openConnection(server.url.trim());
     sseConn.setConnectTimeout(CONNECT_TIMEOUT_MS);
-    sseConn.setReadTimeout(READ_TIMEOUT_MS);
+    sseConn.setReadTimeout(isVehicleCommand(callToolName) ? 80000 : READ_TIMEOUT_MS);
     sseConn.setRequestMethod("GET");
     sseConn.setRequestProperty("Accept", "text/event-stream");
     applyHeaders(sseConn, server.headers);
@@ -357,7 +370,7 @@ final class McpClient {
         JSONObject callResp =
             sendSseRpc(server, postUrl, callReq, responses, waitingId, waitingLatch);
         checkRpcError(callResp, "tools/call");
-        carrier.resultOut.set(extractToolResultText(callResp.optJSONObject("result")));
+        carrier.resultOut.set(extractToolResultText(callResp.optJSONObject("result"), callToolName));
         return null;
       }
 
@@ -393,7 +406,7 @@ final class McpClient {
       }
     }
     if (responses.containsKey(id)) return responses.get(id);
-    latch.await(20, TimeUnit.SECONDS);
+    latch.await(isCommandRequest(req) ? 75 : 20, TimeUnit.SECONDS);
     JSONObject resp = responses.get(id);
     if (resp == null) throw new IOException("等待 MCP 响应超时 (id=" + id + ")");
     return resp;
@@ -405,7 +418,11 @@ final class McpClient {
     HttpURLConnection conn = DirectNet.openConnection(postUrl);
     try {
       conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
-      conn.setReadTimeout(READ_TIMEOUT_MS);
+      conn.setReadTimeout(isCommandRequest(payload) ? 75000 : READ_TIMEOUT_MS);
+      if (isCommandRequest(payload)) {
+        conn.setInstanceFollowRedirects(false);
+        conn.setFixedLengthStreamingMode(payload.toString().getBytes(StandardCharsets.UTF_8).length);
+      }
       conn.setRequestMethod("POST");
       conn.setDoOutput(true);
       conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
@@ -526,8 +543,11 @@ final class McpClient {
     return list;
   }
 
-  private static String extractToolResultText(JSONObject result) {
+  private static String extractToolResultText(JSONObject result, String toolName) {
     if (result == null) return "";
+    if (isVehicleCommand(toolName) && result.optBoolean("isError", false)) return "[工具错误]";
+    JSONObject structured = result.optJSONObject("structuredContent");
+    if (isVehicleCommand(toolName) && structured != null && structured.has("status")) return structured.toString();
     StringBuilder sb = new StringBuilder();
     JSONArray content = result.optJSONArray("content");
     if (content != null) {
