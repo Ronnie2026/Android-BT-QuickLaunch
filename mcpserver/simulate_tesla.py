@@ -1,5 +1,4 @@
 """Loopback integration. Run with upstream Python -I -B and pass HH Python, Java and classpath."""
-import ast
 from contextlib import ExitStack
 import json
 import os
@@ -25,14 +24,13 @@ def listener():
 
 
 def hh():
-    # Exclude the credential loader before executing the actual server module.
-    path = HERE / "server.py"
-    tree = ast.parse(path.read_bytes())
-    loader, = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_load_tesla_token"]
-    loader.body = [ast.Return(ast.Constant(""))]
-    module = {"__name__": "hh_loopback", "__file__": str(path)}
-    exec(compile(ast.fix_missing_locations(tree), str(path), "exec"), module)
-    assert module["TESLA_MCP_URL"] == os.environ["TESLA_MCP_URL"]
+    # Restrict the simulation to the local fake service.
+    import runpy
+    module = runpy.run_path(str(HERE / "server.py"), run_name="hh_loopback")
+    module = module["call_tesla_mcp"].__globals__
+    url = os.environ["TESLA_MCP_URL"]
+    assert url.startswith(f"http://{HOST}:")
+    module.update(TESLA_MCP_URL=url, TESLA_MCP_BEARER_TOKEN="loopback-only")
     module["ALL_TOOLS"].update(module["mcp"]._tool_manager._tools)
     for step in ("init_db", "install_tool_call_logger", "apply_tool_toggles"):
         module[step]()

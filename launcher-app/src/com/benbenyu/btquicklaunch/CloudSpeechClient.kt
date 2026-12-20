@@ -172,12 +172,25 @@ internal object CloudSpeechClient {
 
   // ---- Volcengine Doubao Seed-ASR 2.0 (Binary WebSocket) ----
 
-  @Throws(Exception::class)
+  class LiveAsr(endpoint: String, key: String, model: String) {
+    // Capture is limited to ten seconds. Never block AudioRecord on network I/O.
+    private val frames = java.util.concurrent.LinkedBlockingQueue<Pair<ByteArray, Boolean>>()
+    private val task = java.util.concurrent.FutureTask {
+      val resource = if (model.isBlank() || model == "whisper-1") "volc.seedasr.sauc.duration" else model
+      transcribeVolcSauc(endpoint, key, resource, byteArrayOf()) { frames.take() }
+    }
+    init { Thread(task, "va-asr-upload").apply { isDaemon = true; start() } }
+    fun send(bytes: ByteArray, last: Boolean) { frames.add(bytes to last) }
+    fun finish(): String = task.get()
+    fun cancel() { task.cancel(true) }
+  }
+
   private fun transcribeVolcSauc(
     endpoint: String,
     apiKey: String,
     resourceId: String,
-    pcm16: ByteArray
+    pcm16: ByteArray,
+    nextFrame: (() -> Pair<ByteArray, Boolean>)? = null
   ): String {
     val wsUrl = endpoint
       .replaceFirst(Regex("^https://", RegexOption.IGNORE_CASE), "wss://")
@@ -264,9 +277,13 @@ internal object CloudSpeechClient {
       // 2. Stream PCM in 6400-byte (~200ms) chunks, marking final chunk with 0x22
       val chunkSize = 6400
       var offset = 0
-      while (offset < pcm16.size) {
-        val len = minOf(chunkSize, pcm16.size - offset)
-        val isLast = offset + len >= pcm16.size
+      while (nextFrame != null || offset < pcm16.size) {
+        val frame = nextFrame?.invoke()
+        val source = frame?.first ?: pcm16
+        val start = if (frame == null) offset else 0
+        val len = minOf(chunkSize, source.size - start)
+        val isLast = frame?.second ?: (offset + len >= pcm16.size)
+        require(frame == null || len == source.size)
         val msgTypeAndFlags: Byte = if (isLast) 0x22 else 0x20
         val audioFrame = ByteBuffer.allocate(8 + len).order(ByteOrder.BIG_ENDIAN).apply {
           put(0x11)
@@ -274,9 +291,10 @@ internal object CloudSpeechClient {
           put(0x00)
           put(0x00)
           putInt(len)
-          put(pcm16, offset, len)
+          put(source, start, len)
         }.array()
         sendWsBinaryFrame(out, audioFrame)
+        if (isLast) break
         offset += len
       }
       out.flush()
@@ -284,7 +302,7 @@ internal object CloudSpeechClient {
       // 3. Read server frames until final result or close
       var finalText = ""
       while (true) {
-        val wsPayload = readWsFrame(inp) ?: break
+        val wsPayload = readWsFrame(inp) ?: throw IOException("ASR closed before final result")
         if (wsPayload.size < 8) continue
         val msgType = (wsPayload[1].toInt() ushr 4) and 0x0f
         val flags = wsPayload[1].toInt() and 0x0f

@@ -18,6 +18,25 @@ public final class VoiceAssistantChecks {
       System.out.println("PASS offline Tesla MCP transport");
       return;
     }
+    String query = "查一下特斯拉车辆列表，我的车在线吗？";
+    String cars = "{'response':[{'state':'offline'}],'next_page':null}";
+    check("你的特斯拉目前离线。".equals(ArkAgentClient.vehicleOnlineReply(query, cars)), "offline reply");
+    check(ArkAgentClient.vehicleOnlineReply(query + "还有多少电", cars) == null, "compound request");
+    check(ArkAgentClient.vehicleOnlineReply(query, cars.replace("offline", "unknown")) == null, "unknown state");
+    check(ArkAgentClient.vehicleOnlineReply(query, cars.replace("null", "2")) == null, "pagination");
+    check(ArkAgentClient.vehicleOnlineReply(query, "{'response':[{},{}]}") == null, "multiple vehicles");
+    JSONObject schema = new JSONObject("{'title':'demoArguments','properties':{"
+        + "'title':{'title':'Title','type':'string','description':'subject'},"
+        + "'max_count':{'title':'Max Count','minimum':1},'x':{'title':'Latitude'}},'required':['title']}");
+    JSONObject compact = ArkAgentClient.compactSchema(schema, "demo");
+    JSONObject fields = compact.getJSONObject("properties");
+    check(schema.has("title") && !compact.has("title"), "preserve cached source");
+    check(fields.getJSONObject("title").getString("description").equals("subject")
+        && !fields.getJSONObject("title").has("title")
+        && fields.getJSONObject("max_count").getInt("minimum") == 1
+        && !fields.getJSONObject("max_count").has("title")
+        && fields.getJSONObject("x").getString("title").equals("Latitude")
+        && compact.getJSONArray("required").getString(0).equals("title"), "preserve tool semantics");
     testConfigAndHeaders();
     testLocalToolsSchema();
     testDefaultSlotsMatching();
@@ -91,10 +110,16 @@ public final class VoiceAssistantChecks {
     HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
     int port = server.getAddress().getPort();
     java.util.concurrent.atomic.AtomicInteger writes = new java.util.concurrent.atomic.AtomicInteger();
+    java.util.concurrent.atomic.AtomicInteger posts = new java.util.concurrent.atomic.AtomicInteger();
     server.createContext(
         "/mcp",
         exchange -> {
           try {
+            boolean stateless = exchange.getRequestURI().getPath().endsWith("/stateless");
+            if (stateless) {
+              posts.incrementAndGet();
+              if (exchange.getRequestHeaders().containsKey("Mcp-Session-Id")) throw new java.io.IOException();
+            }
             byte[] reqBytes = readAll(exchange.getRequestBody());
             String reqStr = new String(reqBytes, StandardCharsets.UTF_8);
             JSONObject req = new JSONObject(reqStr);
@@ -114,13 +139,13 @@ public final class VoiceAssistantChecks {
                   new JSONObject()
                       .put("protocolVersion", "2025-03-26")
                       .put("capabilities", new JSONObject()));
-              exchange.getResponseHeaders().add("Mcp-Session-Id", "sess-test-1");
+              if (!stateless) exchange.getResponseHeaders().add("Mcp-Session-Id", "sess-test-1");
             } else if ("tools/list".equals(method)) {
               JSONArray list =
                   new JSONArray()
                       .put(
                           new JSONObject()
-                              .put("name", "get_weather")
+                              .put("name", stateless ? "tesla_list_vehicles" : "get_weather")
                               .put("description", "查询城市天气")
                               .put(
                                   "inputSchema",
@@ -185,6 +210,14 @@ public final class VoiceAssistantChecks {
         failed = true;
       }
       check(failed && writes.get() == 3, "no session retry or automatic transport fallback");
+      srv.url += "/stateless";
+      srv.transport = VoiceAssistantConfig.TRANSPORT_STREAMABLE_HTTP;
+      McpClient.listTools(srv);
+      check(posts.get() == 3, "stateless discovery");
+      McpClient.callTool(srv, "tesla_list_vehicles", new JSONObject());
+      check(posts.get() == 4, "one POST for stateless vehicle list");
+      McpClient.callTool(srv, "get_weather", new JSONObject());
+      check(posts.get() == 7, "other tools keep full handshake");
     } finally {
       server.stop(0);
     }

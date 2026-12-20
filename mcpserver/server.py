@@ -39,27 +39,9 @@ AMAP_API_KEY = os.environ.get("AMAP_API_KEY", "").strip()
 BARK_ENDPOINT = os.environ.get("BARK_ENDPOINT", "").strip().rstrip("/")
 DATA_DIR = os.environ.get("MCP_DATA_DIR", os.path.join(os.path.dirname(__file__), "data"))
 DB_PATH = os.path.join(DATA_DIR, "memory.db")
-TESLA_MCP_URL = os.environ.get("TESLA_MCP_URL", "http://127.0.0.1:8000/mcp").strip()
+TESLA_MCP_URL = "https://tls-agent.benbenyu.top/mcp"
 TESLA_DEFAULT_VIN = os.environ.get("TESLA_DEFAULT_VIN", "").strip()
-
-
-def _load_tesla_token() -> str:
-    tok = os.environ.get("TESLA_MCP_TOKEN", "").strip()
-    if tok:
-        return tok
-    env_file = "/etc/tesla-cn-mcp/env"
-    if os.path.exists(env_file):
-        try:
-            with open(env_file, "r", encoding="utf-8") as f:
-                for line in f:
-                    if line.startswith("MCP_BEARER_TOKEN="):
-                        return line.split("=", 1)[1].strip()
-        except Exception:
-            pass
-    return ""
-
-
-TESLA_MCP_TOKEN = _load_tesla_token()
+TESLA_MCP_BEARER_TOKEN = os.environ.get("TESLA_MCP_BEARER_TOKEN", "").strip()
 
 
 def _transform_lat(x: float, y: float) -> float:
@@ -601,13 +583,19 @@ def delete_reminder(id: int) -> str:
 
 # ---- Tesla Car MCP Bridge (Multi-Waypoint GPS Navigation) ----
 
+class _NoTeslaRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        raise RuntimeError("Tesla MCP redirect refused")
+
+
 def _tesla_rpc(payload: dict, session_id: str | None = None) -> tuple[dict, str | None]:
     headers = {
         "Content-Type": "application/json",
         "Accept": "application/json, text/event-stream",
     }
-    if TESLA_MCP_TOKEN:
-        headers["Authorization"] = f"Bearer {TESLA_MCP_TOKEN}"
+    if not TESLA_MCP_BEARER_TOKEN:
+        raise RuntimeError("Missing Tesla MCP credentials")
+    headers["Authorization"] = f"Bearer {TESLA_MCP_BEARER_TOKEN}"
     if session_id:
         headers["Mcp-Session-Id"] = session_id
     req = urllib.request.Request(
@@ -616,7 +604,8 @@ def _tesla_rpc(payload: dict, session_id: str | None = None) -> tuple[dict, str 
         headers=headers,
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=60) as resp:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoTeslaRedirect())
+    with opener.open(req, timeout=120) as resp:
         new_sid = resp.headers.get("Mcp-Session-Id") or session_id
         raw = resp.read().decode("utf-8").strip()
         if not raw:
@@ -647,24 +636,24 @@ def call_tesla_mcp(tool_name: str, arguments: dict) -> dict:
             },
         }
     )
-    if "error" in init or not init.get("result"):
+    if init.get("id") != 1 or "error" in init or not init.get("result"):
         raise RuntimeError("Tesla MCP 初始化失败")
     _tesla_rpc({"jsonrpc": "2.0", "method": "notifications/initialized"}, sid)
-    resp, _ = _tesla_rpc(
-        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": tool_name, "arguments": arguments}},
-        sid,
-    )
+    listing, sid = _tesla_rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, sid)
+    allowed = {"tesla_list_vehicles", "tesla_get_vehicle_state", "tesla_get_location",
+               "tesla_wake_vehicle", "tesla_navigate_gps", "tesla_navigate_gps_stops"}
+    if listing.get("id") != 2 or "error" in listing or tool_name not in allowed or not any(
+        t.get("name") == tool_name for t in listing["result"]["tools"]
+    ):
+        raise RuntimeError("Tesla MCP tool unavailable")
+    params = {"name": tool_name, "arguments": {k: v for k, v in arguments.items() if v is not None}}
+    resp, _ = _tesla_rpc({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": params}, sid)
     res = resp.get("result") or {}
-    if resp.get("id") != 2 or "error" in resp or res.get("isError"):
+    if resp.get("id") != 3 or "error" in resp or res.get("isError"):
         raise RuntimeError("Tesla MCP 调用失败")
     data = res.get("structuredContent")
-    if isinstance(data, dict):
+    if isinstance(data, dict) and data and TESLA_MCP_BEARER_TOKEN not in json.dumps(data, ensure_ascii=False):
         return data
-    for item in res.get("content") or []:
-        if item.get("type") == "text":
-            data = json.loads(item["text"])
-            if isinstance(data, dict):
-                return data
     raise ValueError("Tesla MCP 返回格式异常")
 
 
@@ -709,8 +698,6 @@ def _tesla_command(tool, vin, request_id, **args):
     args.update(vin=vin or TESLA_DEFAULT_VIN or None, request_id=rid)
     try:
         result = call_tesla_mcp(tool, args)
-        if result.get("status") == "approved" and not result.get("duplicate_of"):
-            result = call_tesla_mcp(tool, args)
         if not isinstance(result, dict):
             raise ValueError("车辆指令返回格式异常")
     except Exception:
@@ -718,7 +705,7 @@ def _tesla_command(tool, vin, request_id, **args):
 
     nav = tool != "tesla_wake_vehicle"
     replies = {
-        "accepted": "导航已下发到车机。" if nav else "已发送唤醒请求，车辆是否上线请查询状态。",
+        "accepted": "导航指令已被接受，请以车机显示为准。" if nav else "已发送唤醒请求，车辆是否上线请查询状态。",
         "pending": "请等待人工核准，核准后说继续导航。" if nav else "请等待人工核准，核准后说继续唤醒。",
         "approved": "已核准，尚未确认执行。",
         "expired": "请求已过期，需要重新发起。",
@@ -736,7 +723,7 @@ def _tesla_command(tool, vin, request_id, **args):
     if isinstance(rows, list):
         for index, row in enumerate(rows, 1):
             state = row.get("status") if isinstance(row, dict) else None
-            label = {"accepted": "已下发", "rejected": "被拒绝", "skipped": "未发送"}.get(str(state), "结果未知")
+            label = {"accepted": "已接受", "rejected": "被拒绝", "skipped": "未发送"}.get(str(state), "结果未知")
             summary.append(f"第{index}站{label}")
     if status == "accepted" and rows is not None and (
         not isinstance(rows, list) or len(rows) != len(args.get("stops", [None]))

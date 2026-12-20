@@ -168,9 +168,12 @@ final class McpClient {
     // Fast-path: reuse cached MCP session to avoid 2 extra initialize round-trips per tool call.
     if (callToolName != null && carrier != null) {
       String cachedSid = isVehicleCommand(callToolName) ? null : getCachedSession(server);
+      // Empty means a successful stateless discovery. Only reuse it for the
+      // read-only vehicle list. Never emit a synthetic Mcp-Session-Id header.
+      if ("".equals(cachedSid) && !"tesla_list_vehicles".equals(callToolName)) cachedSid = null;
       if (cachedSid != null) {
         try {
-          AtomicReference<String> sidRef = new AtomicReference<>(cachedSid);
+          AtomicReference<String> sidRef = new AtomicReference<>(cachedSid.isEmpty() ? null : cachedSid);
           JSONObject callReq = buildCallToolRequest(callToolName, carrier.arguments);
           JSONObject callResp = postStreamable(server, callReq, sidRef, true);
           checkRpcError(callResp, "tools/call");
@@ -210,7 +213,18 @@ final class McpClient {
     JSONObject listResp = postStreamable(server, listReq, sessionId, true);
     checkRpcError(listResp, "tools/list");
     saveCachedSession(server, sessionId.get());
-    return parseTools(listResp.optJSONObject("result"));
+    List<McpTool> discovered = parseTools(listResp.optJSONObject("result"));
+    if (sessionId.get() == null) {
+      for (McpTool tool : discovered) {
+        if ("tesla_list_vehicles".equals(tool.name)) {
+          synchronized (SESSION_CACHE) {
+            SESSION_CACHE.put(serverKey(server), new CachedSession("", System.currentTimeMillis()));
+          }
+          break;
+        }
+      }
+    }
+    return discovered;
   }
 
   private static JSONObject postStreamable(
@@ -222,7 +236,7 @@ final class McpClient {
     HttpURLConnection conn = DirectNet.openConnection(server.url.trim());
     try {
       conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
-      conn.setReadTimeout(isCommandRequest(payload) ? 75000 : READ_TIMEOUT_MS);
+      conn.setReadTimeout(isCommandRequest(payload) ? 130000 : READ_TIMEOUT_MS);
       if (isCommandRequest(payload)) {
         conn.setInstanceFollowRedirects(false);
         conn.setFixedLengthStreamingMode(payload.toString().getBytes(StandardCharsets.UTF_8).length);
@@ -277,7 +291,7 @@ final class McpClient {
       throws Exception {
     final HttpURLConnection sseConn = DirectNet.openConnection(server.url.trim());
     sseConn.setConnectTimeout(CONNECT_TIMEOUT_MS);
-    sseConn.setReadTimeout(isVehicleCommand(callToolName) ? 80000 : READ_TIMEOUT_MS);
+    sseConn.setReadTimeout(isVehicleCommand(callToolName) ? 130000 : READ_TIMEOUT_MS);
     sseConn.setRequestMethod("GET");
     sseConn.setRequestProperty("Accept", "text/event-stream");
     applyHeaders(sseConn, server.headers);
@@ -418,7 +432,7 @@ final class McpClient {
     HttpURLConnection conn = DirectNet.openConnection(postUrl);
     try {
       conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
-      conn.setReadTimeout(isCommandRequest(payload) ? 75000 : READ_TIMEOUT_MS);
+      conn.setReadTimeout(isCommandRequest(payload) ? 130000 : READ_TIMEOUT_MS);
       if (isCommandRequest(payload)) {
         conn.setInstanceFollowRedirects(false);
         conn.setFixedLengthStreamingMode(payload.toString().getBytes(StandardCharsets.UTF_8).length);

@@ -2,6 +2,14 @@
 
 [English (default)](ARCHITECTURE.md)
 
+**Tesla MCP**  Android → 统一 MCP → tesla-cn。上游凭据仅保留在 ECS。
+
+**方舟用量**  `voice-latency.ps1` 同时显示 ARK_USAGE。bytes 为实际发送的 UTF-8 JSON 请求体长度（不含 HTTP 头）；toolBytes 和 mcpBytes 为全部工具和远程工具数组分别序列化的长度。prompt、cached 和 output 分别是方舟返回的输入、缓存输入和输出 Token 数，-1 表示未报告。仅 cached 大于零代表命中。affinity=1 只表示请求携带路由提示。正式版不发送计量探针，不记录请求内容。
+
+**语音加速**  火山 ASR 在检测到人声后异步上传 200 ms PCM 分包，静音判断后发送末包。只使用最终结果，异常时回退到完整录音识别。asr_start 至 asr_done 反映录音结束后等待识别的时间。无状态 MCP 成功发现工具后，10 分钟内仅车辆列表可跳过重复握手，不伪造会话头。豆包首轮只调用车辆列表且仅询问单车在线状态时，本地播报在线、离线或休眠（local_status）。多车、分页、未知状态或复合问题仍交给豆包。车辆写操作不走该优化。
+
+**语音耗时**  在应用日志中搜索 `VOICE_LATENCY` 或使用 `adb logcat -s BTVoiceTime:I`。同一进程内按 id 分组，elapsedMs 从最后一个判定为人声的 100 ms 音频块结束时累计，使用单调时钟。相邻时间相减得到各阶段耗时。llm 按轮次、tesla/mcp 按轮次和调用序号区分，重叠时间不可相加。tts_pcm 表示收到音频，playback 表示 AudioTrack 第一帧标记回调，不含扬声器或蓝牙实际出声延迟。media_start、system_start 仅表示备用播放器启动。
+
 源码位于 `launcher-app/src/com/benbenyu/btquicklaunch`。
 
 | 类 | 职责 |

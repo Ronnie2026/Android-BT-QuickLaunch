@@ -12,7 +12,7 @@ class BridgeTests(unittest.TestCase):
         source = Path(__file__).with_name("server.py").read_text(encoding="utf8")
         bridge = source[source.index("def call_tesla_mcp("):source.index("# ---- Amap")]
         self.rpc = Mock()
-        self.env = dict(json=json, re=re, uuid=uuid, TESLA_DEFAULT_VIN="", _tesla_rpc=self.rpc)
+        self.env = dict(json=json, re=re, uuid=uuid, TESLA_DEFAULT_VIN="", TESLA_MCP_BEARER_TOKEN="mock-secret", _tesla_rpc=self.rpc)
         exec(bridge.replace("@mcp.tool()", ""), self.env)
         self.adapter = self.env["call_tesla_mcp"]
         self.call = Mock(return_value={"status": "accepted"})
@@ -55,7 +55,7 @@ class BridgeTests(unittest.TestCase):
                 {"status": s} for s in ("accepted", "rejected", "skipped")]}
             out = self.nav(self.a, self.b, self.a)
             self.assertFalse(out["ok"])
-            self.assertIn("第1站已下发，第2站被拒绝，第3站未发送", out["reply"])
+            self.assertIn("第1站已接受，第2站被拒绝，第3站未发送", out["reply"])
         self.assertEqual(self.call.call_count, 2)
 
     def test_no_retry(self):
@@ -76,8 +76,8 @@ class BridgeTests(unittest.TestCase):
                                  {"status": "approved"}, {"status": "accepted"}]
         pending = self.nav(self.a)
         self.assertEqual(pending["request_id"], rid)
-        self.assertTrue(self.nav(self.a, request_id=rid)["ok"])
-        self.assertEqual(self.call.call_args_list[1], self.call.call_args_list[2])
+        self.assertEqual(self.nav(self.a, request_id=rid)["status"], "approved")
+        self.assertEqual(self.call.call_count, 2)
         self.assertEqual(self.call.call_args.args[1]["request_id"], rid)
 
     def test_pending_resume(self):
@@ -121,15 +121,30 @@ class BridgeTests(unittest.TestCase):
                           "tesla_get_location", "tesla_wake_vehicle"])
         self.assertNotIn("wait_seconds", self.call.call_args.args[1])
 
+    def test_credentials_and_missing_tool(self):
+        self.env["call_tesla_mcp"] = self.adapter
+        init = [({"id": 1, "result": {"capabilities": {}}}, "s"), ({}, "s")]
+        self.rpc.side_effect = init + [({"id": 2, "result": {"tools": []}}, "s")]
+        self.assertFalse(self.nav(self.a)["ok"])
+        self.assertEqual(self.rpc.call_count, 3)
+        for failure in (TimeoutError("mock-secret"), ({"id": 3, "result": {
+                "structuredContent": {"response": [{"state": "mock-secret"}]}}}, "s")):
+            tools = [{"name": "tesla_list_vehicles"}]
+            self.rpc.side_effect = init + [({"id": 2, "result": {"tools": tools}}, "s"), failure]
+            reply = self.env["tesla_list_vehicles"]()
+            self.assertNotIn("mock-secret", reply)
+            self.assertFalse(json.loads(reply)["ok"])
+
     def test_rpc(self):
         # Exercise the transport adapter without opening sockets.
         for result in ({"structuredContent": {"status": "accepted"}},
                        {"content": [{"type": "text", "text": json.dumps({"status": "accepted"})}]},
                        {"isError": True, "structuredContent": {"status": "accepted"}}):
-            self.rpc.side_effect = [({"result": {"capabilities": {}}}, "s"), ({}, "s"),
-                                    ({"id": 2, "result": result}, "s")]
+            self.rpc.side_effect = [({"id": 1, "result": {"capabilities": {}}}, "s"), ({}, "s"),
+                                    ({"id": 2, "result": {"tools": [{"name": "tesla_navigate_gps"}]}}, "s"),
+                                    ({"id": 3, "result": result}, "s")]
             self.env["call_tesla_mcp"] = self.adapter
-            self.assertEqual(self.nav(self.a)["ok"], "isError" not in result)
+            self.assertEqual(self.nav(self.a)["ok"], "isError" not in result and "structuredContent" in result)
 
 
 if __name__ == "__main__":

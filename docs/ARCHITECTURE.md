@@ -2,6 +2,14 @@
 
 [简体中文](ARCHITECTURE.zh-CN.md)
 
+**Tesla MCP**  Android → unified MCP → tesla-cn. Upstream credentials stay on ECS.
+
+**Ark usage**  `voice-latency.ps1` also displays ARK_USAGE. bytes counts the UTF-8 JSON body sent, excluding HTTP headers. toolBytes and mcpBytes count serialized arrays of all tools and remote tools respectively. prompt, cached and output are reported input, cached input and output tokens. Missing values use -1. Only positive cached counts indicate hits. affinity=1 indicates a routing hint was sent. Production metrics send no measurement probes and log no payloads.
+
+**Voice latency improvements**  Volcengine ASR uploads 200 ms PCM packets asynchronously after speech detection and sends the last packet after endpointing. Only final results are used. On stream errors the complete recording is transcribed. The asr_start to asr_done interval measures residual wait after capture. For ten minutes after successful stateless discovery only the vehicle list may skip repeated initialization, without a synthetic session header. When Doubao selects just the vehicle list in round one for a simple single-car connectivity question, local_status formats online, offline or asleep. Multiple cars, pagination, unknown states and compound questions retain model reasoning. Vehicle writes bypass this optimization.
+
+**Voice timing**  Filter app logs by `VOICE_LATENCY` or use `adb logcat -s BTVoiceTime:I`. Group by id within a process. Monotonic elapsedMs starts at the end of the last 100 ms chunk classified as speech. Subtract timestamps to measure stages. LLM events include the round, Tesla/MCP events include the round and call index. Avoid summing overlapping intervals. tts_pcm means audio arrived, playback marks the AudioTrack first-frame callback and excludes acoustic or Bluetooth latency. media_start and system_start indicate fallback player startup only.
+
 All code lives in `launcher-app/src/com/benbenyu/btquicklaunch`.
 
 | Class | Role |

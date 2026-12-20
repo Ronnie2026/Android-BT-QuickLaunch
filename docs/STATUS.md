@@ -2,6 +2,14 @@
 
 [简体中文](STATUS.zh-CN.md)
 
+[Voice and Tesla handoff](HANDOFF.md)
+
+**Tesla MCP**  ECS verification covered private TLS, authentication, discovery of eight tools and the read-only vehicle list. No live vehicle writes were tested.
+
+**Ark retest**  Same audio, baseline (4 trials), compact tools (4) and compact tools with cache affinity (6) averaged 3910.5, 4044.25 and 3509.5 ms end to end. Hits numbered 3, 0 and 5 respectively. First-turn input fell from 5270 to 4648 tokens. The 21 remote tools accounted for 2595 then 1973 tokens by subtraction against identical messages with only local tools. Results include first requests and network variability. Gains are not guaranteed.
+
+**Voice latency**  On Windows run `./voice-latency.ps1` live or add `-Snapshot` for buffered events. OnePlus 7T trials fed synthesized Mandarin in real-time 100 ms chunks, bypassing the mic. Live ASR, Doubao, vehicle list and streaming TTS produced 6521, 5823 and 6110 ms from the last voice chunk to the playback marker. These measurements are environment-specific and exclude acoustic output delay. After phase one, six runs with the same audio took 3854, 3443, 4999, 3782, 4632 and 3710 ms. Mean latency decreased from 6151 to 4070 ms. All six queried the live vehicle list and formatted the answer locally. This measures single-car connectivity queries only, not navigation.
+
 Version 1.9.0, package `com.benbenyu.btquicklaunch`. Target device: OnePlus 7T (Android 11, Magisk).
 
 ## v1.9.0 Tesla MCP integration

@@ -160,6 +160,18 @@ class VoiceAssistantService : Service() {
   private val workerPool = Executors.newSingleThreadExecutor()
   private val ttsPool = Executors.newSingleThreadExecutor()
   private val sessionSeq = AtomicLong(0L)
+  private data class SpeechEnd(val id: Long, val time: Long)
+  @Volatile private var speechEnd: SpeechEnd? = null
+
+  // One monotonic time base across capture, worker, HTTP and playback callbacks.
+  private fun mark(id: Long, stage: String) {
+    val end = speechEnd ?: return
+    if (id != end.id || id != sessionSeq.get()) return
+    val elapsed = SystemClock.elapsedRealtime() - end.time
+    val event = "VOICE_LATENCY id=$id stage=$stage elapsedMs=$elapsed"
+    android.util.Log.i("BTVoiceTime", event)
+    AppLog.write(event, null)
+  }
 
   private lateinit var prefs: SharedPreferences
   private var overlay: VoiceOverlayPanel? = null
@@ -349,6 +361,7 @@ class VoiceAssistantService : Service() {
           systemTts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {
               if (systemTtsSessionId != sessionSeq.get()) return
+              mark(systemTtsSessionId, "system_start")
               activeSpeaking = true
             }
             override fun onDone(utteranceId: String?) {
@@ -372,6 +385,7 @@ class VoiceAssistantService : Service() {
             }
             override fun onError(utteranceId: String?) {
               if (systemTtsSessionId != sessionSeq.get()) return
+              mark(systemTtsSessionId, "system_error")
               activeSpeaking = false
               activeProcessing = false
               pendingAutoFollowUp = false
@@ -450,6 +464,8 @@ class VoiceAssistantService : Service() {
     val bufSize = max(minBuf, SAMPLE_RATE / 5 * 2)
     val chunk = ShortArray(1600) // 100ms
     var recorder: AudioRecord? = null
+    var live: CloudSpeechClient.LiveAsr? = null
+    var uploaded = 0
 
     try {
       val sources = intArrayOf(
@@ -488,6 +504,7 @@ class VoiceAssistantService : Service() {
       val pcmOut = ByteArrayOutputStream()
       var speechStarted = false
       var firstSpeechOffset = -1
+      var lastVoiceMs = 0L
       var lastSpeechOffset = 0
       var speechChunks = 0
       var silentChunks = 0
@@ -530,6 +547,12 @@ class VoiceAssistantService : Service() {
           if (!speechStarted) {
             speechStarted = true
             firstSpeechOffset = max(0, pcmOut.size() - read * 2 * 2) // keep ~200ms lead-in
+            val endpoint = VoiceAssistantConfig.getAsrEndpoint(prefs)
+            val key = VoiceAssistantConfig.getAsrApiKey(prefs)
+            if (endpoint.contains("openspeech.bytedance.com", ignoreCase = true) && key.isNotBlank()) {
+              live = CloudSpeechClient.LiveAsr(endpoint, key, VoiceAssistantConfig.getAsrModel(prefs))
+              uploaded = firstSpeechOffset
+            }
             peakSpeechRms = rms
             main.post {
               if (sessionId == sessionSeq.get()) publishState(true, "正在听你说…", "", "", "")
@@ -538,12 +561,14 @@ class VoiceAssistantService : Service() {
             peakSpeechRms = rms
           }
           lastSpeechOffset = pcmOut.size()
+          lastVoiceMs = SystemClock.elapsedRealtime()
           speechChunks++
           silentChunks = 0
         } else if (speechStarted) {
           val endThreshold = max(135.0, max(noiseFloor * 1.55, peakSpeechRms * 0.32))
           if (rms >= endThreshold) {
             lastSpeechOffset = pcmOut.size()
+            lastVoiceMs = SystemClock.elapsedRealtime()
             speechChunks++
             silentChunks = 0
           } else {
@@ -555,6 +580,12 @@ class VoiceAssistantService : Service() {
           }
         } else if (totalChunks >= (if (isFollowUp) 25 else 35)) {
           break // 2.5s follow-up or 3.5s initial waiting for speech
+        }
+        // Keep a nonempty tail for the final WebSocket frame. Silence beyond
+        // lastSpeechOffset may still be trimmed by endpoint detection.
+        while (live != null && uploaded + 6400 < lastSpeechOffset) {
+          live.send(pcmOut.toByteArray().copyOfRange(uploaded, uploaded + 6400), false)
+          uploaded += 6400
         }
         if (totalChunks >= 100) break // max 10s
       }
@@ -591,8 +622,19 @@ class VoiceAssistantService : Service() {
         return
       }
 
+      if (sessionId != sessionSeq.get() || lastVoiceMs == 0L) return
+      speechEnd = SpeechEnd(sessionId, lastVoiceMs)
+      mark(sessionId, "capture_done")
       SiriTonePlayer.playCaptureDoneChime()
-      submitAudioToCloudAsr(sessionId, pcmBytes)
+      live?.let { stream ->
+        while (uploaded < trimEnd) {
+          val end = min(uploaded + 6400, trimEnd)
+          stream.send(rawPcm.copyOfRange(uploaded, end), end == trimEnd)
+          uploaded = end
+        }
+      }
+      submitAudioToCloudAsr(sessionId, pcmBytes, live)
+      live = null
     } catch (_: InterruptedException) {
     } catch (t: Throwable) {
       AppLog.write("AUDIO_CAPTURE_ERR ${t.message}", t)
@@ -603,6 +645,7 @@ class VoiceAssistantService : Service() {
         releaseCpuWakeLock()
       }
     } finally {
+      live?.cancel()
       capturing = false
       activeCapturing = false
       recorder?.let {
@@ -612,7 +655,7 @@ class VoiceAssistantService : Service() {
     }
   }
 
-  private fun submitAudioToCloudAsr(sessionId: Long, pcmBytes: ByteArray) {
+  private fun submitAudioToCloudAsr(sessionId: Long, pcmBytes: ByteArray, live: CloudSpeechClient.LiveAsr?) {
     if (sessionId != sessionSeq.get()) return
     overlay?.setThinking(true)
     main.post {
@@ -623,7 +666,13 @@ class VoiceAssistantService : Service() {
       if (sessionId != sessionSeq.get()) return@execute
       try {
         val t0 = SystemClock.elapsedRealtime()
-        val text = CloudSpeechClient.transcribePcm(
+        mark(sessionId, "asr_start")
+        val streamed = try { live?.finish() } catch (_: Exception) {
+          mark(sessionId, "asr_fallback")
+          null
+        }
+        if (sessionId != sessionSeq.get()) return@execute
+        val text = streamed ?: CloudSpeechClient.transcribePcm(
           VoiceAssistantConfig.getAsrEndpoint(prefs),
           VoiceAssistantConfig.getAsrApiKey(prefs),
           VoiceAssistantConfig.getAsrModel(prefs),
@@ -631,7 +680,8 @@ class VoiceAssistantService : Service() {
         )
         if (sessionId != sessionSeq.get()) return@execute
         val ms = SystemClock.elapsedRealtime() - t0
-        AppLog.write("CLOUD_ASR_OK ms=$ms text=$text", null)
+        mark(sessionId, "asr_done")
+        AppLog.write("CLOUD_ASR_OK ms=$ms len=${text.length}", null)
         if (text.isBlank()) {
           activeProcessing = false
           SiriTonePlayer.playErrorChime()
@@ -702,6 +752,8 @@ class VoiceAssistantService : Service() {
           prefs,
           text,
           object : ArkAgentClient.Listener {
+            override fun onTiming(stage: String) = mark(sessionId, stage)
+
             override fun onStatus(statusText: String) {
               if (sessionId == sessionSeq.get() && !appSwitchedInTurn) {
                 publishState(true, statusText, lastUser, lastTool, lastReply)
@@ -737,6 +789,7 @@ class VoiceAssistantService : Service() {
         if (LocalAgentTools.consumeAppSwitched()) appSwitchedInTurn = true
         if (ArkAgentClient.consumeCarNavDispatched()) appSwitchedInTurn = true
         overlay?.setThinking(false)
+        mark(sessionId, "agent_done")
         lastReply = reply
         AppLog.write("AGENT_OK len=${reply.length} switched=$appSwitchedInTurn", null)
         if (appSwitchedInTurn) {
@@ -774,6 +827,7 @@ class VoiceAssistantService : Service() {
       if (!appSwitchedInTurn) scheduleAutoHide(4500)
       return
     }
+    mark(sessionId, "tts_start")
     pendingAutoFollowUp = autoFollowUp
     requestAudioFocus(exclusive = false)
     val ttsEndpoint = VoiceAssistantConfig.getTtsEndpoint(prefs)
@@ -852,6 +906,7 @@ class VoiceAssistantService : Service() {
         onChunk = { pcm ->
           if (sessionId != sessionSeq.get()) return@streamVolcPcm
           if (track == null) {
+            mark(sessionId, "tts_pcm")
             val attrs = AudioAttributes.Builder()
               .setUsage(AudioAttributes.USAGE_ASSISTANT)
               .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
@@ -867,6 +922,11 @@ class VoiceAssistantService : Service() {
               .setBufferSizeInBytes(bufSize)
               .setTransferMode(AudioTrack.MODE_STREAM)
               .build()
+            created.setPlaybackPositionUpdateListener(object : AudioTrack.OnPlaybackPositionUpdateListener {
+              override fun onMarkerReached(track: AudioTrack) = mark(sessionId, "playback")
+              override fun onPeriodicNotification(track: AudioTrack) {}
+            }, main)
+            created.notificationMarkerPosition = 1
             created.play()
             track = created
             streamTrack = created
@@ -1002,6 +1062,7 @@ class VoiceAssistantService : Service() {
         prepare()
         activeSpeaking = true
         start()
+        mark(sessionId, "media_start")
       }
       mediaPlayer = mp
     } catch (e: Throwable) {

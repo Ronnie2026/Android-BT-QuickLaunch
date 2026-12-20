@@ -2,6 +2,12 @@
 
 [简体中文](PROJECT_CONTEXT.zh-CN.md)
 
+**Tesla MCP**  The unified MCP bridge connects to tesla-cn at https://tls-agent.benbenyu.top/mcp. Map `172.27.46.183 tls-agent.benbenyu.top` in /etc/hosts on ECS, retaining TLS verification and SNI. Inject `TESLA_MCP_BEARER_TOKEN` on the server only. Update the environment and restart after rotation. Each call initializes and discovers tools first, with a 120-second transport timeout. Only `structuredContent` is parsed. Approval never triggers automatic replay. Acceptance does not confirm in-car navigation. Writes require an explicit request. Place, distance and route questions never authorize dispatch.
+
+Ark receives the full available tool set and selects tools. Redundant generated schema titles and the single-server name prefix are omitted. Multiple servers retain attribution. Standard and Coding Ark endpoints use a fixed nonpersonal prompt_cache_key hint. Confirm hits from reported usage. No local keyword filtering selects tools.
+
+**Voice latency improvements**  Volcengine ASR uploads 200 ms PCM packets asynchronously after speech detection and sends the last packet after endpointing. Only final results are used. On stream errors the complete recording is transcribed. The asr_start to asr_done interval measures residual wait after capture. For ten minutes after successful stateless discovery only the vehicle list may skip repeated initialization, without a synthetic session header. When Doubao selects just the vehicle list in round one for a simple single-car connectivity question, local_status formats online, offline or asleep. Multiple cars, pagination, unknown states and compound questions retain model reasoning. Vehicle writes bypass this optimization.
+
 Implementation baseline: v1.9.0. This document describes the current codebase, not a promise about future third-party app versions.
 
 ## Purpose and operating environment
