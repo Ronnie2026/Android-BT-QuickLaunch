@@ -35,6 +35,10 @@ if (Test-Path launcher-app\build\assets) { Remove-Item launcher-app\build\assets
 if (Test-Path launcher-app\build\native) { Remove-Item launcher-app\build\native -Recurse -Force }
 New-Item -ItemType Directory -Force launcher-app\build\classes,launcher-app\build\dex,launcher-app\build\assets,dist,.keys | Out-Null
 Copy-Item launcher-app\assets\* launcher-app\build\assets\ -Recurse -Force
+if (Test-Path .keys\local-config.properties) {
+  Copy-Item .keys\local-config.properties launcher-app\build\assets\local-defaults.properties -Force
+  Write-Output 'Bundled local-defaults.properties from .keys\local-config.properties'
+}
 Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'launcher-app\build\classes') -Filter '*.class' -Recurse | ForEach-Object { Remove-Item -LiteralPath $_.FullName }
 $ktSources = @(Get-ChildItem launcher-app\src -Filter '*.kt' -Recurse).FullName
 $javaSources = @(Get-ChildItem launcher-app\src -Filter '*.java' -Recurse).FullName

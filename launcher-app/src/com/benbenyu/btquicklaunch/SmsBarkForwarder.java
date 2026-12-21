@@ -18,6 +18,7 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
@@ -34,6 +35,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Properties;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -178,6 +180,7 @@ final class SmsBarkForwarder {
     appContext = app;
     synchronized (LOCK) {
       SharedPreferences p = app.getSharedPreferences("home", 0);
+      applyLocalDefaultsIfNeeded(app, p);
       if (!p.contains(PREF_LAST_INBOX_TS)) {
         p.edit().putLong(PREF_LAST_INBOX_TS, System.currentTimeMillis()).apply();
       }
@@ -235,6 +238,68 @@ final class SmsBarkForwarder {
           scanInboxMissed(app);
           flushQueue(app);
         });
+  }
+
+  private static final String LOCAL_DEFAULTS_ASSET = "local-defaults.properties";
+
+  private static void applyLocalDefaultsIfNeeded(Context app, SharedPreferences p) {
+    if (app == null || p == null) return;
+    Properties props = new Properties();
+    try (InputStream in = app.getAssets().open(LOCAL_DEFAULTS_ASSET);
+        InputStreamReader reader = new InputStreamReader(in, StandardCharsets.UTF_8)) {
+      props.load(reader);
+    } catch (Exception ignored) {
+      return;
+    }
+    applyDefaultsFromProps(p, props);
+  }
+
+  static boolean applyDefaultsFromProps(SharedPreferences p, Properties props) {
+    if (p == null || props == null || props.isEmpty()) return false;
+    SharedPreferences.Editor editor = p.edit();
+    boolean changed = false;
+
+    String endpoint = normalizeEndpoint(props.getProperty(PREF_ENDPOINT, ""));
+    if (!endpoint.isEmpty() && normalizeEndpoint(p.getString(PREF_ENDPOINT, "")).isEmpty()) {
+      editor.putString(PREF_ENDPOINT, endpoint);
+      changed = true;
+    }
+    if (!p.contains(PREF_ENABLED) && props.containsKey(PREF_ENABLED)) {
+      editor.putBoolean(PREF_ENABLED, Boolean.parseBoolean(props.getProperty(PREF_ENABLED, "false").trim()));
+      changed = true;
+    }
+
+    String webhookUrl = normalizeWebhookUrl(props.getProperty(PREF_WEBHOOK_URL, ""));
+    if (!webhookUrl.isEmpty() && normalizeWebhookUrl(p.getString(PREF_WEBHOOK_URL, "")).isEmpty()) {
+      editor.putString(PREF_WEBHOOK_URL, webhookUrl);
+      changed = true;
+    }
+    if (!p.contains(PREF_WEBHOOK_ENABLED) && props.containsKey(PREF_WEBHOOK_ENABLED)) {
+      editor.putBoolean(
+          PREF_WEBHOOK_ENABLED,
+          Boolean.parseBoolean(props.getProperty(PREF_WEBHOOK_ENABLED, "false").trim()));
+      changed = true;
+    }
+
+    String source = props.getProperty(PREF_SOURCE, "").trim();
+    if (!source.isEmpty() && !p.contains(PREF_SOURCE)) {
+      editor.putString(PREF_SOURCE, source);
+      changed = true;
+    }
+    if (!p.contains(PREF_TTL) && props.containsKey(PREF_TTL)) {
+      try {
+        int ttl = Integer.parseInt(props.getProperty(PREF_TTL, "").trim());
+        editor.putInt(PREF_TTL, Math.max(60, Math.min(86400, ttl)));
+        changed = true;
+      } catch (NumberFormatException ignored) {
+      }
+    }
+
+    if (changed) {
+      editor.apply();
+      AppLog.write("SMS_BARK_LOCAL_DEFAULTS applied", null);
+    }
+    return changed;
   }
 
   static void onPreferencesUpdated(Context context) {
