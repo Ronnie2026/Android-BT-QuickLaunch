@@ -43,6 +43,6 @@ All code lives in `launcher-app/src/com/benbenyu/btquicklaunch`.
 | `mcpserver/` | Cloud unified MCP server (Python `mcp` 2.x + `uvicorn` + SQLite) with places library (GCJ-02 + WGS-84), memories, Amap tools, Bark reminders, a `tesla-cn-mcp` bridge for read-only queries, explicit wake and single/multi-stop GPS navigation with upstream coordinate conversion and automatic wake, per-tool enable switches, call logs and a mobile-friendly web console |
 | `DeviceConfig` | Device-specific constants (keyboard MAC address and name) |
 
-`phone-config/92-btquicklaunch.sh` is a Magisk `service.d` script that restores the default home, battery whitelist and accessibility service at boot.
+`phone-config/92_btquicklaunch_accessibility_watchdog.sh` is a Magisk `service.d` script that restores the default home, battery whitelist and accessibility service at boot.
 
 `phone-config/grant-home.sh` dynamically resolves the UID for `com.benbenyu.btquicklaunch` and grants Magisk root.

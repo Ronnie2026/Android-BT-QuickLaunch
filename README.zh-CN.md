@@ -85,7 +85,7 @@ adb install -r dist/BT-QuickLaunch-v1.8.8.apk
 adb shell cmd package set-home-activity com.benbenyu.btquicklaunch/.MainActivity
 ```
 
-然后开启无障碍服务、配对键盘；如需开机自动恢复，把 `phone-config/92-btquicklaunch.sh` 放到 `/data/adb/service.d/`（权限 755）。
+然后开启无障碍服务、配对键盘；如需开机自动恢复，把 `phone-config/92_btquicklaunch_accessibility_watchdog.sh` 放到 `/data/adb/service.d/`（权限 755）。
 
 ## 目录结构
 

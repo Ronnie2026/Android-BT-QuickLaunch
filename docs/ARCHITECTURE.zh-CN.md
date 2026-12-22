@@ -43,6 +43,6 @@
 | `mcpserver/` | 云端统一 MCP 服务（Python `mcp` 2.x + `uvicorn` + SQLite）：收藏地点库（GCJ-02 + WGS-84）、记忆、高德工具、Bark 提醒、通过 `tesla-cn-mcp` 查询车辆、单独唤醒及单站/多站 GPS 导航（上游负责坐标转换及自动唤醒）、工具级启停开关、调用日志，以及适配手机的 Web 控制台 |
 | `DeviceConfig` | 设备专属常量（键盘 MAC 地址与名称） |
 
-`phone-config/92-btquicklaunch.sh` 是 Magisk `service.d` 脚本，开机恢复默认桌面、电池白名单和无障碍服务。
+`phone-config/92_btquicklaunch_accessibility_watchdog.sh` 是 Magisk `service.d` 脚本，开机恢复默认桌面、电池白名单和无障碍服务。
 
 `phone-config/grant-home.sh` 按包名 `com.benbenyu.btquicklaunch` 动态解析 UID 并授予 Magisk Root 权限。

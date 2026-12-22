@@ -85,7 +85,7 @@ adb install -r dist/BT-QuickLaunch-v1.8.8.apk
 adb shell cmd package set-home-activity com.benbenyu.btquicklaunch/.MainActivity
 ```
 
-Then enable the accessibility service, pair the keyboard, and optionally install `phone-config/92-btquicklaunch.sh` to `/data/adb/service.d/` (mode 755) for boot-time recovery.
+Then enable the accessibility service, pair the keyboard, and optionally install `phone-config/92_btquicklaunch_accessibility_watchdog.sh` to `/data/adb/service.d/` (mode 755) for boot-time recovery.
 
 ## Repository layout
 
