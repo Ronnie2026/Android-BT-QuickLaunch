@@ -104,7 +104,11 @@ Emits `type="metric"`, `event="device.snapshot"` every **5 minutes** with low po
 - `app.exit` (`lifecycle` / `WARN`, from `ApplicationExitInfo` on Android 11+)
 - `app.fatal` (`lifecycle` / `FATAL`, stack truncated to 2000 chars)
 
-## Integration Notes for External Readers
+## Maintenance Rule
+
+Whenever any telemetry log format, event name, payload field, unit, enum value, rotation/retention rule, or stream changes, update the corresponding `<stream>/_schema.json` (or the root `/data/adb/telemetry/_schema.json` for global envelope changes) in `phone-config/92_btquicklaunch_accessibility_watchdog.sh` together with `docs/TELEMETRY.md` and `docs/TELEMETRY.zh-CN.md` in the same commit.
+
+## External Reader Notes
 
 External pullers/ingesters can read `/data/adb/telemetry/*/*.jsonl` incrementally (for example, by tracking per-file byte offset and checking the first 256 bytes for rotation/truncation). Parse only complete newline-terminated lines and deduplicate by `event_id` (`PRIMARY KEY`).
 

@@ -104,6 +104,10 @@
 - `app.exit`（`lifecycle` / `WARN`，Android 11+ `ApplicationExitInfo`）
 - `app.fatal`（`lifecycle` / `FATAL`，堆栈截断至 2000 字符）
 
+## 维护要求
+
+任何遥测日志格式、事件名、载荷字段、单位、枚举值、轮转/保留策略或数据流发生变动时，必须在**同一提交**中同步更新 `phone-config/92_btquicklaunch_accessibility_watchdog.sh` 里对应的 `<stream>/_schema.json`（公共信封变动则更新根目录 `/data/adb/telemetry/_schema.json`），以及 `docs/TELEMETRY.md` 与 `docs/TELEMETRY.zh-CN.md`。
+
 ## 外部读取对接说明
 
 本仓库只负责按规范写入 `/data/adb/telemetry/*/*.jsonl`，读取与入库由外部程序负责。外部拉取器可按文件字节偏移增量读取（建议同时校验文件前 256 字节或大小变化以识别轮转/截断），仅解析以 `\n` 结尾的完整行，并以 `event_id` 作为主键幂等去重。

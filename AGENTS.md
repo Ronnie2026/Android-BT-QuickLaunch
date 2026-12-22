@@ -14,6 +14,11 @@
 
 - **README sync is mandatory.** Whenever `README.md` changes, update `README.zh-CN.md` in the same commit, and vice versa. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
+## Mandatory telemetry schema sync
+
+- Whenever any telemetry log format, event name, payload field, unit, enum value, rotation/retention rule, or stream changes, update the corresponding `<stream>/_schema.json` (or the root `/data/adb/telemetry/_schema.json` for global envelope changes) in `phone-config/92_btquicklaunch_accessibility_watchdog.sh` together with `docs/TELEMETRY.md` and `docs/TELEMETRY.zh-CN.md` in the same commit.
+- Never overwrite another app's `<other-app>/_schema.json`; each stream owns its own manifest.
+
 ## Repository constraints
 
 - Never commit `.keys/`, `.tools/`, `*.jks`, APKs, or phone logs/backups.
