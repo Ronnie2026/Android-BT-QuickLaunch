@@ -10,14 +10,22 @@ This document defines the unified JSONL telemetry format and storage layout for 
 
 ```text
 /data/adb/telemetry/
-  ├─ _schema.json                     # Self-describing manifest (background, fields, units, enums, event meanings)
-  ├─ phone-sensors/yyyy-MM-dd.jsonl   # Global device metrics (location, battery, BT, thermal, posture)
-  ├─ watchdog/yyyy-MM-dd.jsonl        # Magisk keepalive script events (92_btquicklaunch_accessibility_watchdog.sh)
-  ├─ btquicklaunch/yyyy-MM-dd.jsonl   # BT QuickLaunch lifecycle & app events
-  └─ <other-app>/yyyy-MM-dd.jsonl     # Other apps following Schema v1
+  ├─ _schema.json                     # Global envelope, directory layout & reader contract (shared)
+  ├─ phone-sensors/
+  │   ├─ _schema.json                 # phone-sensors field units & enums
+  │   └─ yyyy-MM-dd.jsonl
+  ├─ watchdog/
+  │   ├─ _schema.json                 # watchdog events
+  │   └─ yyyy-MM-dd.jsonl
+  ├─ btquicklaunch/
+  │   ├─ _schema.json                 # btquicklaunch events
+  │   └─ yyyy-MM-dd.jsonl
+  └─ <other-app>/
+      ├─ _schema.json                 # <other-app> maintains its own schema independently
+      └─ yyyy-MM-dd.jsonl
 ```
 
-`_schema.json` is written automatically by `phone-config/92_btquicklaunch_accessibility_watchdog.sh` on startup so external readers can understand the format and field definitions directly from the telemetry directory without inspecting this repository.
+The root `_schema.json` only describes the shared envelope and reader contract. Each stream directory owns its own `<stream>/_schema.json` so multiple apps never overwrite each other's definitions.
 
 ### Non-root App Writes
 

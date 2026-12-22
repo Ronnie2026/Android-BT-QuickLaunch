@@ -10,14 +10,22 @@
 
 ```text
 /data/adb/telemetry/
-  ├─ _schema.json                     # 自描述说明文件（背景、字段含义、单位、枚举值与事件解释）
-  ├─ phone-sensors/yyyy-MM-dd.jsonl   # 全局机器数据：定位、电量、蓝牙、温度、姿态
-  ├─ watchdog/yyyy-MM-dd.jsonl        # 保活脚本事件（92_btquicklaunch_accessibility_watchdog.sh）
-  ├─ btquicklaunch/yyyy-MM-dd.jsonl   # 本 App 生命周期与关键事件
-  └─ <other-app>/yyyy-MM-dd.jsonl     # 其他 App（遵循同一规范）
+  ├─ _schema.json                     # 全局公共信封、目录规范与读取契约（不绑定具体 App）
+  ├─ phone-sensors/
+  │   ├─ _schema.json                 # phone-sensors 专属字段、单位与枚举
+  │   └─ yyyy-MM-dd.jsonl
+  ├─ watchdog/
+  │   ├─ _schema.json                 # watchdog 专属事件说明
+  │   └─ yyyy-MM-dd.jsonl
+  ├─ btquicklaunch/
+  │   ├─ _schema.json                 # btquicklaunch 专属事件说明
+  │   └─ yyyy-MM-dd.jsonl
+  └─ <other-app>/
+      ├─ _schema.json                 # 其他 App 各自维护自己的 _schema.json，互不覆盖
+      └─ yyyy-MM-dd.jsonl
 ```
 
-`_schema.json` 由 `phone-config/92_btquicklaunch_accessibility_watchdog.sh` 启动时自动生成，外部读取方直接读该文件即可理解全部字段、单位、枚举值与背景说明，无需查阅本仓库源码。
+根目录 `_schema.json` 只约定公共信封与读取契约；每个数据流目录各自维护 `<stream>/_schema.json`，避免多个 App 互相覆盖字段定义。
 
 ### 非 Root 应用落盘方式
 
