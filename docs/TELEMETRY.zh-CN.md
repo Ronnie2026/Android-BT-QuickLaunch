@@ -32,7 +32,7 @@
 普通 Android App UID 无法直接写入 `/data/adb/telemetry/`。本项目中：
 
 - `TelemetryLog` 写入应用私有目录 `/data/data/com.benbenyu.btquicklaunch/files/telemetry/<stream>/yyyy-MM-dd.jsonl`（无 `su` 调用开销）。
-- 以 Root 运行的 `phone-config/92_btquicklaunch_accessibility_watchdog.sh` 每 30 秒通过 `/data/adb/telemetry/.sync_state/` 记录字节偏移，将新增内容增量同步到 `/data/adb/telemetry/<stream>/yyyy-MM-dd.jsonl`。
+- 以 Root 运行的 `phone-config/92_btquicklaunch_accessibility_watchdog.sh` 每 120 秒通过 `/data/adb/telemetry/.sync_state/` 记录字节偏移，将新增内容增量同步到 `/data/adb/telemetry/<stream>/yyyy-MM-dd.jsonl`。
 - 单文件超过 `2 MB` 时截断保留最后 `1 MB`（对齐到换行符），本地保留 `7 天`。
 
 ## JSONL 统一信封（Schema v1）
@@ -86,7 +86,7 @@
 - `watchdog.boot_init`：开机初始化完成（Magisk 授权、默认桌面、白名单、权限、蓝牙、无障碍）。
 - `watchdog.accessibility_restored`：无障碍服务从 `enabled_accessibility_services` 中丢失并被补回。
 - `watchdog.accessibility_rebind`：`dumpsys activity services` 未检测到 `ServiceRecord` 时执行重绑。
-- `watchdog.heartbeat`：每 10 个循环（约 5 分钟）写一次存活心跳。
+- `watchdog.heartbeat`：每 5 个循环（约 10 分钟）写一次存活心跳。
 
 ### 2. `phone-sensors`（`PhoneTelemetryCollector.java`）
 

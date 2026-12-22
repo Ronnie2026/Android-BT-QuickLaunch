@@ -67,12 +67,12 @@ EOF
   "stream": "watchdog",
   "owner": "Ronnie2026/Android-BT-QuickLaunch",
   "producer": "phone-config/92_btquicklaunch_accessibility_watchdog.sh (root)",
-  "description": "Magisk boot initialization and 30s accessibility service keepalive loop.",
+  "description": "Magisk boot initialization and 120s accessibility service keepalive loop.",
   "events": {
     "watchdog.boot_init": "Initial boot setup done (Magisk policy, default home, battery whitelist, permissions, Bluetooth, accessibility). data={pkg, uid}.",
     "watchdog.accessibility_restored": "ButtonService was missing from secure enabled_accessibility_services and re-added. data={service, reason}.",
     "watchdog.accessibility_rebind": "ButtonService ServiceRecord was absent from dumpsys activity services; toggled setting to force rebind. data={service, reason}.",
-    "watchdog.heartbeat": "Alive heartbeat emitted every 10 loops (~5 min). data={loop}."
+    "watchdog.heartbeat": "Alive heartbeat emitted every 5 loops (~10 min). data={loop}."
   }
 }
 EOF
@@ -248,11 +248,11 @@ while true; do
   log_event "WARN" "watchdog.accessibility_rebind" "repaired" "{\"service\":\"ButtonService\",\"reason\":\"service_not_running\"}"
  fi
  sync_app_telemetry
- if [ $((loop_count % 10)) -eq 0 ]; then
+ if [ $((loop_count % 5)) -eq 0 ]; then
   log_event "INFO" "watchdog.heartbeat" "ok" "{\"loop\":$loop_count}"
  fi
- if [ $((loop_count % 120)) -eq 0 ]; then
+ if [ $((loop_count % 30)) -eq 0 ]; then
   prune_telemetry
  fi
- sleep 30
+ sleep 120
 done

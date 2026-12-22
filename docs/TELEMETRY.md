@@ -32,7 +32,7 @@ The root `_schema.json` only describes the shared envelope and reader contract. 
 Regular Android app UIDs cannot write directly to `/data/adb/telemetry/`. In `Android-BT-QuickLaunch`:
 
 - `TelemetryLog` writes UTF-8 JSONL to `/data/data/com.benbenyu.btquicklaunch/files/telemetry/<stream>/yyyy-MM-dd.jsonl`.
-- `phone-config/92_btquicklaunch_accessibility_watchdog.sh` (running as root) mirrors new bytes into `/data/adb/telemetry/<stream>/yyyy-MM-dd.jsonl` every 30 seconds using byte-offset state files under `/data/adb/telemetry/.sync_state/`.
+- `phone-config/92_btquicklaunch_accessibility_watchdog.sh` (running as root) mirrors new bytes into `/data/adb/telemetry/<stream>/yyyy-MM-dd.jsonl` every 120 seconds using byte-offset state files under `/data/adb/telemetry/.sync_state/`.
 - Files rotate at `2 MB` (keeping the last `1 MB` aligned to a newline) and are pruned after `7 days`.
 
 ## JSONL Envelope (Schema v1)
@@ -86,7 +86,7 @@ Each line must be one complete UTF-8 JSON object ending with `\n`:
 - `watchdog.boot_init`: Boot-time setup completed (Magisk policy, default home, whitelist, permissions, Bluetooth, accessibility).
 - `watchdog.accessibility_restored`: `ButtonService` was missing from `enabled_accessibility_services` and re-added.
 - `watchdog.accessibility_rebind`: `ServiceRecord` was missing from `dumpsys activity services` and toggled to rebind.
-- `watchdog.heartbeat`: Emitted every 10 loops (~5 minutes).
+- `watchdog.heartbeat`: Emitted every 5 loops (~10 minutes).
 
 ### 2. `phone-sensors` (`PhoneTelemetryCollector.java`)
 
