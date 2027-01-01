@@ -258,16 +258,22 @@ public class ButtonService extends AccessibilityService {
               cancelVoice();
               return;
             }
-            if (gptSpeakerAttempts >= 2 && now - gptSpeakerLastClick >= 900) {
+            if (gptSpeakerAttempts >= 3 && now - gptSpeakerLastClick >= 1200) {
               cancelVoice();
               return;
             }
             visited = 0;
-            if (gptSpeakerAttempts < 2
-                && now - gptSpeakerLastClick >= 700
+            if (hasDialerConnectingState(root) || now - voiceButtonLastClick < 1500) {
+              handler.removeCallbacks(retry);
+              handler.postDelayed(retry, 450);
+              return;
+            }
+            visited = 0;
+            if (gptSpeakerAttempts < 3
+                && now - gptSpeakerLastClick >= 1200
                 && findGptAudioOutput(root)) {
               handler.removeCallbacks(retry);
-              handler.postDelayed(retry, 500);
+              handler.postDelayed(retry, 600);
               return;
             }
           } else if (shouldRetryGptCall(now)) {
