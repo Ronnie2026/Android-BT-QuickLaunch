@@ -51,6 +51,14 @@ public final class VoiceTargetChecks {
       phone.setSelected(true);
       check(!service.isGptDotTrigger(phone, "dot"), "Selected DOT tab is not re-clicked");
       check(service.isActiveDesc("结束通话"), "GPT active call label recognized");
+      service.gptSpeakerPending = true;
+      service.voiceClickAttempts = 1;
+      service.voiceButtonLastClick = 1000L;
+      check(!service.shouldRetryGptCall(3000L), "GPT call does not retry before 2.5s window");
+      check(service.shouldRetryGptCall(3600L), "GPT call retries when swallowed after 2.5s");
+      service.voiceClickAttempts = 3;
+      check(!service.shouldRetryGptCall(5000L), "GPT call stops retrying after 3 attempts");
+      service.resetVoiceClick();
       ButtonService.voicePkg = "com.google.android.apps.bard";
       check(service.matchesVoiceApp("com.google.android.googlequicksearchbox"), "Gemini host preserved");
       check(service.isVoiceTrigger(phone, "打开 Gemini Live"), "Gemini voice trigger preserved");

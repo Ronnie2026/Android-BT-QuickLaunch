@@ -191,7 +191,9 @@ public class ButtonService extends AccessibilityService {
     visited = 0;
     long now = android.os.SystemClock.elapsedRealtime();
     if (now > voiceUntil) {
-      if (!voicePkg.isEmpty()) AppLog.write("VOICE_TIMEOUT pkg=" + voicePkg + " attempts=" + voiceClickAttempts, null);
+      if (!voicePkg.isEmpty()) {
+        logVoiceTimeout();
+      }
       cancelVoice();
       return;
     }
@@ -247,7 +249,8 @@ public class ButtonService extends AccessibilityService {
         }
         if (isGptTarget() && gptSpeakerPending) {
           visited = 0;
-          if (find(root, true)) {
+          boolean inCall = find(root, true);
+          if (inCall) {
             android.media.AudioManager am =
                 (android.media.AudioManager) getSystemService(AUDIO_SERVICE);
             if (am != null && am.isSpeakerphoneOn()) {
@@ -267,10 +270,18 @@ public class ButtonService extends AccessibilityService {
               handler.postDelayed(retry, 500);
               return;
             }
+          } else if (shouldRetryGptCall(now)) {
+            AppLog.write(
+                "VOICE_GPT_RETRY_CALL pkg=" + voicePkg + " attempts=" + voiceClickAttempts, null);
+            gptSpeakerPending = false;
+            voiceButtonBounds.setEmpty();
+            voiceButtonStableSince = 0;
           }
-          handler.removeCallbacks(retry);
-          handler.postDelayed(retry, 450);
-          return;
+          if (gptSpeakerPending) {
+            handler.removeCallbacks(retry);
+            handler.postDelayed(retry, 450);
+            return;
+          }
         }
         visited = 0;
         if (isGptTarget()) {
@@ -337,6 +348,76 @@ public class ButtonService extends AccessibilityService {
     gptSpeakerPending = false;
     gptSpeakerLastClick = 0;
     gptSpeakerAttempts = 0;
+  }
+
+  boolean shouldRetryGptCall(long now) {
+    return gptSpeakerPending
+        && voiceClickAttempts > 0
+        && voiceClickAttempts < 3
+        && now - voiceButtonLastClick >= 2500;
+  }
+
+  void logVoiceTimeout() {
+    String winPkg = "";
+    StringBuilder descs = new StringBuilder();
+    android.view.accessibility.AccessibilityNodeInfo root = getRootInActiveWindow();
+    if (root != null) {
+      try {
+        CharSequence pkg = root.getPackageName();
+        if (pkg != null) winPkg = pkg.toString();
+        int h = getResources().getDisplayMetrics().heightPixels;
+        int[] count = {0, 0}; // [visited, collected]
+        collectEdgeDescs(root, h, descs, count);
+      } catch (Exception ignored) {
+      } finally {
+        root.recycle();
+      }
+    }
+    AppLog.write(
+        "VOICE_TIMEOUT pkg=" + voicePkg
+            + " attempts=" + voiceClickAttempts
+            + " dotAttempts=" + gptDotAttempts
+            + " speakerPending=" + gptSpeakerPending
+            + " win=" + winPkg
+            + " descs=[" + descs + "]",
+        null);
+  }
+
+  void collectEdgeDescs(
+      android.view.accessibility.AccessibilityNodeInfo node,
+      int screenHeight,
+      StringBuilder out,
+      int[] count) {
+    if (node == null || ++count[0] > 512 || count[1] >= 12) return;
+    if (node.isVisibleToUser()) {
+      CharSequence d = node.getContentDescription();
+      if (d != null && d.length() > 0) {
+        android.graphics.Rect r = new android.graphics.Rect();
+        node.getBoundsInScreen(r);
+        boolean isEdge =
+            (r.top >= 0 && r.bottom <= screenHeight / 3)
+                || (r.top >= (screenHeight * 3) / 4 && r.bottom <= screenHeight + 50);
+        if (isEdge) {
+          String s = d.toString().replace('\n', ' ').trim();
+          if (s.length() > 24) s = s.substring(0, 24);
+          if (!s.isEmpty()) {
+            if (out.length() > 0) out.append(',');
+            out.append(s);
+            count[1]++;
+          }
+        }
+      }
+    }
+    for (int i = 0; i < node.getChildCount(); i++) {
+      android.view.accessibility.AccessibilityNodeInfo child = node.getChild(i);
+      if (child != null) {
+        try {
+          collectEdgeDescs(child, screenHeight, out, count);
+        } finally {
+          child.recycle();
+        }
+      }
+    }
   }
 
   boolean isActiveDesc(String desc) {
