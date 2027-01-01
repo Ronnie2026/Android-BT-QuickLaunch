@@ -39,6 +39,10 @@ public final class VoiceTargetChecks {
       check(!service.matchesVoiceApp("com.larus.nova"), "Doubao rejected for GPT request");
       phone.setBoundsInScreen(new android.graphics.Rect(945, 142, 1013, 210));
       check(service.isVoiceTrigger(phone, "通话"), "GPT DOT call trigger recognized");
+      check(service.isVoiceTrigger(phone, "呼叫 若妮"), "GPT DOT named call trigger recognized");
+      check(service.isVoiceTrigger(phone, "Call Ruoni"), "GPT DOT English named call trigger recognized");
+      check(!service.isVoiceTrigger(phone, "正在呼叫…"), "GPT active dialing label rejected");
+      check(!service.isVoiceTrigger(phone, "Call ended"), "GPT ended call label rejected");
       check(!service.isVoiceTrigger(phone, "开始语音对话"), "Chat tab voice button rejected so DOT tab is entered");
       phone.setBoundsInScreen(new android.graphics.Rect(506, 2234, 574, 2287));
       phone.setVisibleToUser(true);

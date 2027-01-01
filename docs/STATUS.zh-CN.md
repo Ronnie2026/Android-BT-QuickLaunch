@@ -10,7 +10,11 @@
 
 **语音延迟**  Windows 运行 `./voice-latency.ps1` 实时查看，添加 `-Snapshot` 查看缓冲记录。OnePlus 7T 固定中文合成语音按 100 ms 实时输入，绕过麦克风，实际调用 ASR、豆包、车辆列表及流式 TTS。三轮从最后人声块到播放标记分别为 6521、5823、6110 ms。仅限本次环境，不含声学输出延迟。 第一阶段优化后，同一音频六轮分别为 3854、3443、4999、3782、4632、3710 ms，均值由 6151 降至 4070 ms。六轮均实际调用车辆列表并本地组织回复。仅测试单车在线查询，不代表导航耗时。
 
-版本 1.9.0，包名 `com.benbenyu.btquicklaunch`。目标设备：一加 7T（Android 11、Magisk）。
+版本 1.9.1，包名 `com.benbenyu.btquicklaunch`。目标设备：一加 7T（Android 11、Magisk）。
+
+## v1.9.1 新版 ChatGPT DOT 通话适配与代理自启优化
+- **适配 ChatGPT `1.2026.363` DOT 通话按钮（`ButtonService.java`、`VoiceTargetChecks.java`）**：新版 ChatGPT 将 DOT 页面右上角电话按钮的无障碍描述由精确 `通话` / `Call` 改为 `呼叫 <助手名>`（如 `呼叫 若妮`）/ `Call <name>`。新增 `ButtonService.isGptCallDesc()` 匹配规则（仍限定在屏幕上三分之一区域，并排除 `正在呼叫…`、`Call ended` 与聊天页 `开始语音对话`）。
+- **代理冷启动真实探活与网络恢复自启（`ProxyGuard.java`、`MainActivity.java`）**：当受保护应用在本次启动中刚冷拉起 Clash Meta 时，改为经本地代理端口执行 `cdn-cgi/trace` 真实外网连通探测（建链期间最多自动重试 3 次），避免应用抢跑；同时通过 `ConnectivityManager.NetworkCallback` 监听非 VPN 基础网络恢复，开机未联网时联网后在桌面可见（或下次 `onResume`）时自动后台拉起 Clash。
 
 ## v1.9.0 Tesla MCP 对接
 

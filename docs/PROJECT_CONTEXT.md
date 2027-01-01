@@ -8,7 +8,7 @@ Ark receives the full available tool set and selects tools. Redundant generated 
 
 **Voice latency improvements**  Volcengine ASR uploads 200 ms PCM packets asynchronously after speech detection and sends the last packet after endpointing. Only final results are used. On stream errors the complete recording is transcribed. The asr_start to asr_done interval measures residual wait after capture. For ten minutes after successful stateless discovery only the vehicle list may skip repeated initialization, without a synthetic session header. When Doubao selects just the vehicle list in round one for a simple single-car connectivity question, local_status formats online, offline or asleep. Multiple cars, pagination, unknown states and compound questions retain model reasoning. Vehicle writes bypass this optimization.
 
-Implementation baseline: v1.9.0. This document describes the current codebase, not a promise about future third-party app versions.
+Implementation baseline: v1.9.1. This document describes the current codebase, not a promise about future third-party app versions.
 
 ## Purpose and operating environment
 
@@ -47,7 +47,7 @@ The correct description is **resource-ID and accessibility-description matching*
 
 | Target | Entry identification | Activation and completion behavior |
 |---|---|---|
-| GPT | Unselected `dot` tab (`content-desc="dot"`) followed by top-third `通话` / `Call` / `Start call` description | Clicks `dot` if not already selected, waits for `通话` bounds to stabilize (350 ms) and clicks it, then once the Telecom dialer (`com.oneplus.dialer` / `com.android.incallui`) is connected (no longer `正在呼叫…` / `Calling…` / `Connecting…`), clicks `免提` / `扬声器` / `Speaker` once if `AudioManager.isSpeakerphoneOn()` is false. Existing active-call descriptions (including `结束通话` / `End call`) stop the search. |
+| GPT | Unselected `dot` tab (`content-desc="dot"`) followed by top-third `通话` / `呼叫` / `呼叫 <name>` / `Call` / `Call <name>` / `Start call` description | Clicks `dot` if not already selected, waits for the top-right call button bounds to stabilize (350 ms) and clicks it, then once the Telecom dialer (`com.oneplus.dialer` / `com.android.incallui`) is connected (no longer `正在呼叫…` / `Calling…` / `Connecting…`), clicks `免提` / `扬声器` / `Speaker` once if `AudioManager.isSpeakerphoneOn()` is false. Existing active-call descriptions (including `结束通话` / `End call`) stop the search. |
 | Doubao | `com.larus.nova:id/real_time_call` or `com.larus.nova:id/real_time_call_ic_container`; description 打电话 as a fallback restricted to the upper third of the display | Node/ancestor click first, gesture fallback/retry at detected bounds. Confirm via visible call-root/hangup IDs or active-call descriptions including 挂断通话. |
 | Gemini | `com.google.android.googlequicksearchbox:id/assistant_robin_input_voice_chat_button_compose` or descriptions such as 打开 Gemini Live / Open Gemini Live | Gesture at detected button bounds. Confirm via visible Live descriptions such as 结束 Live 模式 and 打开/关闭麦克风. A detected input-method window is dismissed before searching. |
 

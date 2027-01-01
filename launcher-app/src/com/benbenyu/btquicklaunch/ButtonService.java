@@ -393,13 +393,32 @@ public class ButtonService extends AccessibilityService {
           || desc.equalsIgnoreCase("Start Gemini Live")
           || desc.equalsIgnoreCase("Gemini Live");
     }
-    if (!desc.equals("通话") && !desc.equalsIgnoreCase("Call") && !desc.equalsIgnoreCase("Start call")) {
+    if (!isGptCallDesc(desc)) {
       return false;
     }
     android.graphics.Rect bounds = new android.graphics.Rect();
     node.getBoundsInScreen(bounds);
     return bounds.top >= 0
         && bounds.bottom <= getResources().getDisplayMetrics().heightPixels / 3;
+  }
+
+  static boolean isGptCallDesc(String desc) {
+    if (desc == null || desc.isEmpty()) return false;
+    String trimmed = desc.trim();
+    if (trimmed.equals("通话")
+        || trimmed.equals("呼叫")
+        || trimmed.equalsIgnoreCase("Call")
+        || trimmed.equalsIgnoreCase("Start call")) {
+      return true;
+    }
+    if (trimmed.startsWith("呼叫")) {
+      return !trimmed.contains("结束") && !trimmed.contains("正在") && !trimmed.contains("挂断");
+    }
+    String lower = trimmed.toLowerCase(java.util.Locale.ROOT);
+    if (lower.startsWith("call ")) {
+      return !lower.contains("end") && !lower.contains("calling") && !lower.contains("ended");
+    }
+    return false;
   }
 
   boolean isGptDotTrigger(android.view.accessibility.AccessibilityNodeInfo node, String desc) {

@@ -10,7 +10,11 @@
 
 **Voice latency**  On Windows run `./voice-latency.ps1` live or add `-Snapshot` for buffered events. OnePlus 7T trials fed synthesized Mandarin in real-time 100 ms chunks, bypassing the mic. Live ASR, Doubao, vehicle list and streaming TTS produced 6521, 5823 and 6110 ms from the last voice chunk to the playback marker. These measurements are environment-specific and exclude acoustic output delay. After phase one, six runs with the same audio took 3854, 3443, 4999, 3782, 4632 and 3710 ms. Mean latency decreased from 6151 to 4070 ms. All six queried the live vehicle list and formatted the answer locally. This measures single-car connectivity queries only, not navigation.
 
-Version 1.9.0, package `com.benbenyu.btquicklaunch`. Target device: OnePlus 7T (Android 11, Magisk).
+Version 1.9.1, package `com.benbenyu.btquicklaunch`. Target device: OnePlus 7T (Android 11, Magisk).
+
+## v1.9.1 ChatGPT DOT call adaptation & proxy startup reliability
+- **ChatGPT `1.2026.363` DOT call button fix (`ButtonService.java`, `VoiceTargetChecks.java`)**: Newer ChatGPT builds label the top-right DOT call button as `呼叫 <assistant name>` (e.g. `呼叫 若妮`) / `Call <name>` instead of exact `通话` / `Call`. Added `ButtonService.isGptCallDesc()` (still constrained to the top third of the screen and excluding active/ended dialing labels and the chat-tab `开始语音对话` button).
+- **Proxy cold-start live probe & network-recovery auto-start (`ProxyGuard.java`, `MainActivity.java`)**: When Clash Meta is cold-started during a guarded launch, `ProxyGuard.checkExitCountry(c, true)` now runs a live external `cdn-cgi/trace` probe (retrying up to 3 times while the tunnel settles) instead of relying solely on local SQLite node metadata. `MainActivity` also monitors non-VPN internet recovery via `ConnectivityManager.NetworkCallback` to auto-start Clash when `proxy_on_boot` is enabled and network comes up after boot.
 
 ## v1.9.0 Tesla MCP integration
 

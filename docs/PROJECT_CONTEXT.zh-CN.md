@@ -8,7 +8,7 @@
 
 **语音加速**  火山 ASR 在检测到人声后异步上传 200 ms PCM 分包，静音判断后发送末包。只使用最终结果，异常时回退到完整录音识别。asr_start 至 asr_done 反映录音结束后等待识别的时间。无状态 MCP 成功发现工具后，10 分钟内仅车辆列表可跳过重复握手，不伪造会话头。豆包首轮只调用车辆列表且仅询问单车在线状态时，本地播报在线、离线或休眠（local_status）。多车、分页、未知状态或复合问题仍交给豆包。车辆写操作不走该优化。
 
-实现基线：v1.9.0。本文描述当前代码库实现，不承诺未来第三方应用版本始终兼容。
+实现基线：v1.9.1。本文描述当前代码库实现，不承诺未来第三方应用版本始终兼容。
 
 ## 项目目标与运行环境
 
@@ -47,7 +47,7 @@ Android-BT-QuickLaunch 将安卓旧手机改造成专用车载语音终端。通
 
 | 应用 | 入口识别 | 点击与结束判断 |
 |---|---|---|
-| GPT | 未选中的 `dot` 标签（`content-desc="dot"`），随后匹配屏幕上三分之一区域内的 `通话` / `Call` / `Start call` 描述 | 若尚未选中 `dot`，先点击切换；待右上角 `通话` 按钮边界稳定 350 毫秒后点击，进入系统通话界面（`com.oneplus.dialer` / `com.android.incallui`）且通话已接通（不再处于 `正在呼叫…` / `Calling…` / `Connecting…` 状态）、系统免提未开启时自动点击一次 `免提` / `扬声器` / `Speaker`。识别到“结束通话 / End call”等已有通话描述时直接结束搜索。 |
+| GPT | 未选中的 `dot` 标签（`content-desc="dot"`），随后匹配屏幕上三分之一区域内的 `通话` / `呼叫` / `呼叫 <助手名>` / `Call` / `Call <name>` / `Start call` 描述 | 若尚未选中 `dot`，先点击切换；待右上角通话按钮边界稳定 350 毫秒后点击，进入系统通话界面（`com.oneplus.dialer` / `com.android.incallui`）且通话已接通（不再处于 `正在呼叫…` / `Calling…` / `Connecting…` 状态）、系统免提未开启时自动点击一次 `免提` / `扬声器` / `Speaker`。识别到“结束通话 / End call”等已有通话描述时直接结束搜索。 |
 | 豆包 | `com.larus.nova:id/real_time_call` 或 `com.larus.nova:id/real_time_call_ic_container`；“打电话”描述作为兜底，限定在屏幕上三分之一 | 优先节点／父节点点击，必要时按识别出的边界手势点击或重试。通过可见通话根节点／挂断 ID 或“挂断通话”等描述确认。 |
 | Gemini | `com.google.android.googlequicksearchbox:id/assistant_robin_input_voice_chat_button_compose` 或“打开 Gemini Live／Open Gemini Live”等描述 | 按识别到的按钮边界模拟手势，通过“结束 Live 模式”“打开/关闭麦克风”等可见描述确认；检测到输入法窗口时先收起再搜索。 |
 
