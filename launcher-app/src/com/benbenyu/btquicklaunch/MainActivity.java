@@ -2162,12 +2162,42 @@ public class MainActivity extends Activity {
     }
   }
 
+  static final String PREF_GPT_VOICE_MODE = "gpt_voice_mode";
+  static final String GPT_VOICE_DIRECT = "direct";
+  static final String GPT_VOICE_DOT = "dot";
+  static final String GPT_VOICE_DEEPLINK = "https://chat.com/c?mode=voice";
+
+  boolean isGptDirectVoiceMode() {
+    return !GPT_VOICE_DOT.equals(p.getString(PREF_GPT_VOICE_MODE, GPT_VOICE_DIRECT));
+  }
+
+  String gptVoiceModeLabel() {
+    return isGptDirectVoiceMode() ? "官方直达（极速）" : "DOT 通话模式";
+  }
+
   boolean supportsVoice(String pkg) {
     return "com.openai.chatgpt".equals(pkg) || "com.google.android.apps.bard".equals(pkg)
         || "com.larus.nova".equals(pkg);
   }
 
   void open(String pkg, boolean voice) {
+    if (voice && "com.openai.chatgpt".equals(pkg) && isGptDirectVoiceMode()) {
+      VoiceAssistantService.pauseMic(this);
+      try {
+        Intent in =
+            new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(GPT_VOICE_DEEPLINK))
+                .setPackage(pkg)
+                .putExtra(
+                    "com.openai.feature.shortcut.impl.ShortcutInitializer.EXTRA_SHORTCUT",
+                    "launcher_shortcut")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        AppLog.write("VOICE_DIRECT pkg=" + pkg, null);
+        startActivity(in);
+        return;
+      } catch (Exception e) {
+        AppLog.write("VOICE_DIRECT_FALLBACK err=" + e.getClass().getSimpleName(), null);
+      }
+    }
     if (voice && supportsVoice(pkg)) {
       VoiceAssistantService.pauseMic(this);
       ButtonService.requestVoice(pkg);
@@ -2545,7 +2575,7 @@ public class MainActivity extends Activity {
       card.addView(IosUi.divider(this, paper));
       String voiceTitle =
           gpt
-              ? "打开 ChatGPT 后自动点击 DOT 并点击右上角通话，进入 DOT 通话模式"
+              ? "打开 ChatGPT 后自动进入语音模式"
               : "com.larus.nova".equals(slotPkg)
                   ? "打开豆包后自动点击右上角电话，进入通话模式"
                   : "自动进入 Gemini Live 语音（会先收起键盘）";
@@ -2560,6 +2590,34 @@ public class MainActivity extends Activity {
                 p.edit().putBoolean(i + "voice", on).apply();
                 draw();
               }));
+      if (gpt) {
+        card.addView(IosUi.divider(this, paper));
+        LinearLayout modeRow =
+            IosUi.disclosureRow(this, "默认语音模式", gptVoiceModeLabel(), paper, false, () -> {});
+        TextView modeSummary = (TextView) modeRow.getChildAt(1);
+        modeRow.setOnClickListener(
+            v -> {
+              String[] items = {
+                "官方直达语音（推荐，极速且默认外放）",
+                "DOT 通话模式（自动点 DOT + 呼叫 + 免提）"
+              };
+              int checked = isGptDirectVoiceMode() ? 0 : 1;
+              new AlertDialog.Builder(this)
+                  .setTitle("ChatGPT 默认语音模式")
+                  .setSingleChoiceItems(
+                      items,
+                      checked,
+                      (d, which) -> {
+                        String val = which == 0 ? GPT_VOICE_DIRECT : GPT_VOICE_DOT;
+                        p.edit().putString(PREF_GPT_VOICE_MODE, val).apply();
+                        if (modeSummary != null) modeSummary.setText(gptVoiceModeLabel());
+                        d.dismiss();
+                      })
+                  .setNegativeButton("取消", null)
+                  .show();
+            });
+        card.addView(modeRow);
+      }
     }
     LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(-1, -2);
     cardLp.setMargins(dp(4), dp(8), dp(4), dp(4));

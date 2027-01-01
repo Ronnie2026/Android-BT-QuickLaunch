@@ -72,7 +72,7 @@ final class ConfigBackup {
     while (keys.hasNext()) {
       String key = keys.next();
       if (!key.matches(
-          "[0-3](name|pkg|before|delay|voice|icon)|background|wallpaper|brightness|breathing|paper_theme|paper_dark|idle_power|keep_screen_on|wifi_beacon_sleep|wifi_beacon_ssid|wifi_beacon_timeout|show_mobile_signal|show_wifi|show_bluetooth|show_hid_battery|show_power|show_net_speed|show_memory|show_vpn_status|show_accessibility_status|show_bt_audio|show_temperature|proxy_guard|proxy_on_boot|proxy_require_jp|proxy_allowed_regions|proxy_apps|sms_bark_enabled|sms_bark_endpoint|sms_webhook_enabled|sms_webhook_url|sms_bark_source|sms_bark_ttl|auto_update_check|update_source_mode|update_gitee_repo|disable_ime|bt_connect_sound|reminder_enabled|reminder_media|reminder_keyboard_connected|reminder_keyboard_disconnected|reminder_keyboard_low|reminder_phone_low|clean_success_sound|clean_success_tone|reminder_tone|reminder_(keyboard_(connected|disconnected|low)|phone_low)_(media|tone)|va_enabled|va_wake_word_enabled|va_wake_words|va_kws_threshold|va_personal_wake_enabled|va_personal_wake_dist|va_ark_endpoint|va_ark_api_key|va_ark_model|va_asr_endpoint|va_asr_api_key|va_asr_model|va_tts_endpoint|va_tts_api_key|va_tts_model|va_tts_voice|va_system_prompt|va_tts_enabled|va_overlay_enabled|va_use_proxy_guard|va_mcp_servers"))
+          "[0-3](name|pkg|before|delay|voice|icon)|gpt_voice_mode|background|wallpaper|brightness|breathing|paper_theme|paper_dark|idle_power|keep_screen_on|wifi_beacon_sleep|wifi_beacon_ssid|wifi_beacon_timeout|show_mobile_signal|show_wifi|show_bluetooth|show_hid_battery|show_power|show_net_speed|show_memory|show_vpn_status|show_accessibility_status|show_bt_audio|show_temperature|proxy_guard|proxy_on_boot|proxy_require_jp|proxy_allowed_regions|proxy_apps|sms_bark_enabled|sms_bark_endpoint|sms_webhook_enabled|sms_webhook_url|sms_bark_source|sms_bark_ttl|auto_update_check|update_source_mode|update_gitee_repo|disable_ime|bt_connect_sound|reminder_enabled|reminder_media|reminder_keyboard_connected|reminder_keyboard_disconnected|reminder_keyboard_low|reminder_phone_low|clean_success_sound|clean_success_tone|reminder_tone|reminder_(keyboard_(connected|disconnected|low)|phone_low)_(media|tone)|va_enabled|va_wake_word_enabled|va_wake_words|va_kws_threshold|va_personal_wake_enabled|va_personal_wake_dist|va_ark_endpoint|va_ark_api_key|va_ark_model|va_asr_endpoint|va_asr_api_key|va_asr_model|va_tts_endpoint|va_tts_api_key|va_tts_model|va_tts_voice|va_system_prompt|va_tts_enabled|va_overlay_enabled|va_use_proxy_guard|va_mcp_servers"))
         continue;
       Object value = j.get(key);
       boolean boolKey =
@@ -84,6 +84,8 @@ final class ConfigBackup {
           || (!boolKey && !intKey && !(value instanceof String))) throw new IOException("配置字段类型无效");
       if (key.endsWith("_tone")
           && !SystemTonePlayer.allowed(value.toString())) throw new IOException("Only bundled system tones are supported");
+      if (key.equals("gpt_voice_mode") && !value.equals("direct") && !value.equals("dot"))
+        throw new IOException("GPT 语音模式配置无效");
       if (key.endsWith("_media") && !value.equals("voice") && !value.equals("tone"))
         throw new IOException("Invalid reminder media");
       if (key.equals("background") && ((Integer) value < 0 || (Integer) value > 8)
