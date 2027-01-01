@@ -251,6 +251,12 @@ public class ButtonService extends AccessibilityService {
           visited = 0;
           boolean inCall = find(root, true);
           if (inCall) {
+            visited = 0;
+            if (hasDialerConnectingState(root) || now - voiceButtonLastClick < 2200) {
+              handler.removeCallbacks(retry);
+              handler.postDelayed(retry, 450);
+              return;
+            }
             android.media.AudioManager am =
                 (android.media.AudioManager) getSystemService(AUDIO_SERVICE);
             if (am != null && am.isSpeakerphoneOn()) {
@@ -263,17 +269,11 @@ public class ButtonService extends AccessibilityService {
               return;
             }
             visited = 0;
-            if (hasDialerConnectingState(root) || now - voiceButtonLastClick < 1500) {
-              handler.removeCallbacks(retry);
-              handler.postDelayed(retry, 450);
-              return;
-            }
-            visited = 0;
             if (gptSpeakerAttempts < 3
                 && now - gptSpeakerLastClick >= 1200
                 && findGptAudioOutput(root)) {
               handler.removeCallbacks(retry);
-              handler.postDelayed(retry, 600);
+              handler.postDelayed(retry, 800);
               return;
             }
           } else if (shouldRetryGptCall(now)) {
