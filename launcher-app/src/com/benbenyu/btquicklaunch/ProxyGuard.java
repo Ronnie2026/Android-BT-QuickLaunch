@@ -307,11 +307,15 @@ final class ProxyGuard {
   }
 
   static ExitIpResult checkExitCountry() {
-    return checkExitCountry(null);
+    return checkExitCountry(null, false);
   }
 
   static ExitIpResult checkExitCountry(Context c) {
-    if (c != null) {
+    return checkExitCountry(c, false);
+  }
+
+  static ExitIpResult checkExitCountry(Context c, boolean requireLiveProbe) {
+    if (c != null && !requireLiveProbe) {
       ExitIpResult local = readClashLocalRegion(c);
       if (local != null) return local;
     }

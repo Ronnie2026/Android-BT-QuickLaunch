@@ -288,6 +288,10 @@ public class MainActivity extends Activity {
     if (VoiceAssistantConfig.isEnabled(p)) {
       VoiceAssistantService.syncServiceState(this);
     }
+    if (pendingAutoProxy) {
+      pendingAutoProxy = false;
+      ensureProxyOnStart("NET_PROXY_START");
+    }
   }
 
   protected void onPause() {
@@ -333,6 +337,9 @@ public class MainActivity extends Activity {
   int queuedSlot = -1;
   boolean busy = false;
   long lastCleanTap = 0;
+  volatile boolean pendingAutoProxy = false;
+  long lastAutoProxyAt = 0;
+  android.net.ConnectivityManager.NetworkCallback proxyNetCallback;
   String[] names = LocalAgentTools.DEFAULT_NAMES, pkgs = LocalAgentTools.DEFAULT_PKGS;
 
   String get(int i, String k, String d) {
@@ -353,12 +360,13 @@ public class MainActivity extends Activity {
     if (b == null && p.getBoolean("disable_ime", true)) ImeGuard.apply(this, p, true, false);
     draw();
     registerVoiceStateReceiver();
+    registerProxyNetworkCallback();
     if (getIntent().hasExtra("button_action")
         || getIntent().hasExtra(LocalAgentTools.EXTRA_VOICE_SLOT)
         || getIntent().hasExtra(LocalAgentTools.EXTRA_VOICE_PKG)) {
       button(getIntent());
     } else if (b == null) {
-      ensureProxyOnStart();
+      ensureProxyOnStart("BOOT_PROXY_START");
       ensurePhoneStatePermission();
     }
     if (b == null && p.getBoolean(AppUpdater.PREF_AUTO_CHECK, true)) {
@@ -2213,11 +2221,13 @@ public class MainActivity extends Activity {
     return p.getBoolean("proxy_guard", true) && ProxyGuard.shouldGuard(p, pkg);
   }
 
-  static final int PROXY_RETRIES = 8, NETWORK_WAITS = 3;
+  static final int PROXY_RETRIES = 8, NETWORK_WAITS = 3, COLD_PROBE_RETRIES = 3;
 
   /**
    * Launch flow:
    * baseNetwork && proxyRunning -> verify exit region (when enabled) and open configured slot.
+   * When Clash was just cold-started in this launch, perform a live external probe before opening
+   * the target app so the app does not race ahead of proxy tunnel initialization.
    * Device offline -> wait a few times.
    * VPN/proxy missing -> start Clash Meta once and re-check.
    * GPT never forces a voice call when VPN/network is down; other apps still open after a warning.
@@ -2233,9 +2243,19 @@ public class MainActivity extends Activity {
                   boolean gpt = pkg.equals("com.openai.chatgpt");
                   if (s.ready()) {
                     if (!p.getBoolean(ProxyGuard.PREF_REQUIRE_JP, true)) {
-                      openConfiguredSlot(i, generation, pkg);
+                      if (started) {
+                        h.postDelayed(
+                            () -> {
+                              if (generation == launchGeneration && !isDestroyed()) {
+                                openConfiguredSlot(i, generation, pkg);
+                              }
+                            },
+                            1500);
+                      } else {
+                        openConfiguredSlot(i, generation, pkg);
+                      }
                     } else {
-                      verifyExitJpAndOpen(i, generation, pkg);
+                      verifyExitJpAndOpen(i, generation, pkg, started, 0);
                     }
                     return;
                   }
@@ -2306,12 +2326,19 @@ public class MainActivity extends Activity {
         .show();
   }
 
-  void verifyExitJpAndOpen(int i, int generation, String pkg) {
-    Toast.makeText(this, "正在校验出口节点区域…", 0).show();
+  void verifyExitJpAndOpen(
+      int i, int generation, String pkg, boolean coldStarted, int probeAttempt) {
+    if (probeAttempt == 0) {
+      Toast.makeText(
+              this,
+              coldStarted ? "Clash 已启动，正在确认代理连通…" : "正在校验出口节点区域…",
+              0)
+          .show();
+    }
     try {
       networkWorker.execute(
           () -> {
-            ProxyGuard.ExitIpResult exit = ProxyGuard.checkExitCountry(this);
+            ProxyGuard.ExitIpResult exit = ProxyGuard.checkExitCountry(this, coldStarted);
             h.post(
                 () -> {
                   if (isDestroyed() || isFinishing()) return;
@@ -2322,6 +2349,16 @@ public class MainActivity extends Activity {
                   if (generation != launchGeneration) return;
                   if (exit.reachable && ProxyGuard.isAllowedRegion(p, exit.country)) {
                     openConfiguredSlot(i, generation, pkg);
+                    return;
+                  }
+                  if (coldStarted && !exit.reachable && probeAttempt < COLD_PROBE_RETRIES) {
+                    h.postDelayed(
+                        () -> {
+                          if (generation == launchGeneration && !isDestroyed()) {
+                            verifyExitJpAndOpen(i, generation, pkg, true, probeAttempt + 1);
+                          }
+                        },
+                        1000);
                     return;
                   }
                   busy = false;
@@ -2382,9 +2419,12 @@ public class MainActivity extends Activity {
     }
   }
 
-  /** On desktop start: if the VPN/proxy is not running, start Clash Meta in the background. */
-  void ensureProxyOnStart() {
+  /** On desktop start or network recovery: if the VPN/proxy is not running, start Clash Meta. */
+  void ensureProxyOnStart(final String logTag) {
     if (!p.getBoolean("proxy_on_boot", true) || !ProxyGuard.installed(this)) return;
+    long now = SystemClock.elapsedRealtime();
+    if ("NET_PROXY_START".equals(logTag) && now - lastAutoProxyAt < 30000L) return;
+    lastAutoProxyAt = now;
     try {
       networkWorker.execute(
           () -> {
@@ -2392,12 +2432,56 @@ public class MainActivity extends Activity {
             ProxyGuard.Status s = ProxyGuard.check(this);
             uiHandler.post(
                 () -> {
-                  if (isDestroyed() || s.proxyRunning() || !s.baseNetwork) return;
-                  AppLog.write("BOOT_PROXY_START", null);
+                  if (isDestroyed() || cleaning || s.proxyRunning() || !s.baseNetwork) return;
+                  AppLog.write(logTag, null);
                   ProxyGuard.start(this);
                 });
           });
     } catch (java.util.concurrent.RejectedExecutionException ignored) {
+    }
+  }
+
+  void registerProxyNetworkCallback() {
+    if (proxyNetCallback != null) return;
+    try {
+      android.net.ConnectivityManager cm =
+          (android.net.ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+      if (cm == null) return;
+      android.net.NetworkRequest req =
+          new android.net.NetworkRequest.Builder()
+              .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+              .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+              .build();
+      proxyNetCallback =
+          new android.net.ConnectivityManager.NetworkCallback() {
+            @Override
+            public void onAvailable(android.net.Network network) {
+              uiHandler.post(
+                  () -> {
+                    if (isDestroyed() || !p.getBoolean("proxy_on_boot", true)) return;
+                    if (desktopVisible) {
+                      ensureProxyOnStart("NET_PROXY_START");
+                    } else {
+                      pendingAutoProxy = true;
+                    }
+                  });
+            }
+          };
+      cm.registerNetworkCallback(req, proxyNetCallback);
+    } catch (Exception ignored) {
+      proxyNetCallback = null;
+    }
+  }
+
+  void unregisterProxyNetworkCallback() {
+    if (proxyNetCallback == null) return;
+    try {
+      android.net.ConnectivityManager cm =
+          (android.net.ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+      if (cm != null) cm.unregisterNetworkCallback(proxyNetCallback);
+    } catch (Exception ignored) {
+    } finally {
+      proxyNetCallback = null;
     }
   }
 
@@ -2430,6 +2514,7 @@ public class MainActivity extends Activity {
     if (powerIndicator != null) powerIndicator.stop();
     stopTonePreview();
     unregisterVoiceStateReceiver();
+    unregisterProxyNetworkCallback();
     cancelLaunch();
     uiHandler.removeCallbacksAndMessages(null);
     networkWorker.shutdownNow();

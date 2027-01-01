@@ -16,6 +16,10 @@ public final class ProxyGuardChecks {
     check("BR".equals(ProxyGuard.countryDisplayName("br")), "unlisted country falls back to uppercase ISO");
     check("".equals(ProxyGuard.countryDisplayName("")), "empty country returns empty");
 
+    check("JP".equals(ProxyGuard.inferCountryFromNodeName("日本-TY-3-流量倍率:0.6")), "infer JP node name");
+    check("US".equals(ProxyGuard.inferCountryFromNodeName("US Los Angeles 01")), "infer US node name");
+    check("".equals(ProxyGuard.inferCountryFromNodeName("Auto-Select")), "unknown node name returns empty");
+
     System.out.println("PASS ProxyGuard trace parsing and country display mapping");
   }
 
