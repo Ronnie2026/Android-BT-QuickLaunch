@@ -213,26 +213,27 @@ public class ButtonService extends AccessibilityService {
         if (gptSpeakerPending) {
           android.media.AudioManager am =
               (android.media.AudioManager) getSystemService(AUDIO_SERVICE);
+          visited = 0;
+          if (!isGptCallAudioReady(am, now) || !isDialerCallConnected(root)) {
+            handler.removeCallbacks(retry);
+            handler.postDelayed(retry, 450);
+            return;
+          }
           if (am != null && am.isSpeakerphoneOn()) {
             AppLog.write("VOICE_SPEAKER_ON pkg=" + voicePkg, null);
             cancelVoice();
             return;
           }
-          if (gptSpeakerAttempts >= 1 && now - gptSpeakerLastClick >= 900) {
-            // Avoid toggling speakerphone back off if AudioManager state lags behind Telecom UI.
+          if (gptSpeakerAttempts >= 2 && now - gptSpeakerLastClick >= 1200) {
             cancelVoice();
             return;
           }
           visited = 0;
-          if (!isDialerCallConnected(root)) {
+          if (gptSpeakerAttempts < 2
+              && now - gptSpeakerLastClick >= 1200
+              && findDialerSpeaker(root)) {
             handler.removeCallbacks(retry);
-            handler.postDelayed(retry, 450);
-            return;
-          }
-          visited = 0;
-          if (gptSpeakerAttempts < 1 && findDialerSpeaker(root)) {
-            handler.removeCallbacks(retry);
-            handler.postDelayed(retry, 500);
+            handler.postDelayed(retry, 800);
             return;
           }
         } else if (find(root, true)) {
@@ -251,15 +252,17 @@ public class ButtonService extends AccessibilityService {
           visited = 0;
           boolean inCall = find(root, true);
           if (inCall) {
+            android.media.AudioManager am =
+                (android.media.AudioManager) getSystemService(AUDIO_SERVICE);
             visited = 0;
-            if (hasDialerConnectingState(root) || now - voiceButtonLastClick < 2200) {
+            if (!isGptCallAudioReady(am, now) || hasDialerConnectingState(root)) {
               handler.removeCallbacks(retry);
               handler.postDelayed(retry, 450);
               return;
             }
-            android.media.AudioManager am =
-                (android.media.AudioManager) getSystemService(AUDIO_SERVICE);
-            if (am != null && am.isSpeakerphoneOn()) {
+            visited = 0;
+            boolean uiSpeakerActive = hasGptBottomSpeakerLabel(root);
+            if ((am != null && am.isSpeakerphoneOn()) || uiSpeakerActive) {
               AppLog.write("VOICE_SPEAKER_ON pkg=" + voicePkg, null);
               cancelVoice();
               return;
@@ -361,6 +364,38 @@ public class ButtonService extends AccessibilityService {
         && voiceClickAttempts > 0
         && voiceClickAttempts < 3
         && now - voiceButtonLastClick >= 2500;
+  }
+
+  boolean isGptCallAudioReady(android.media.AudioManager am, long now) {
+    if (now - voiceButtonLastClick < 2500) return false;
+    if (am == null) return true;
+    int mode = am.getMode();
+    return mode == android.media.AudioManager.MODE_IN_COMMUNICATION
+        || mode == android.media.AudioManager.MODE_IN_CALL;
+  }
+
+  boolean hasGptBottomSpeakerLabel(android.view.accessibility.AccessibilityNodeInfo node) {
+    if (node == null || ++visited > 512) return false;
+    if (node.isVisibleToUser()) {
+      String txt = String.valueOf(node.getText());
+      if ("扬声器".equals(txt) || "免提".equals(txt) || "Speaker".equalsIgnoreCase(txt)) {
+        android.graphics.Rect r = new android.graphics.Rect();
+        node.getBoundsInScreen(r);
+        int h = getResources().getDisplayMetrics().heightPixels;
+        if (r.top >= (h * 2) / 3) return true;
+      }
+    }
+    for (int i = 0; i < node.getChildCount(); i++) {
+      android.view.accessibility.AccessibilityNodeInfo child = node.getChild(i);
+      if (child != null) {
+        try {
+          if (hasGptBottomSpeakerLabel(child)) return true;
+        } finally {
+          child.recycle();
+        }
+      }
+    }
+    return false;
   }
 
   void logVoiceTimeout() {
